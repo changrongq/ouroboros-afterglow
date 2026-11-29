@@ -116,48 +116,114 @@ def _a2(rec: Dict[str, Any]) -> Dict[str, str]:
 
 
 def _a3(rec: Dict[str, Any],
-        opener: Optional[Any] = None) -> Dict[str, Any]:
-    """A3：是否存在一条可打开的引用。
+        opener: Optional[Any] = None,
+        opener_kind_declared: str = "NONE") -> Dict[str, Any]:
+    """A3：是否存在一条可打开的引用（v0.6 §3.3 重写）。
 
-    A 层依据：v0.4 §3.1（三态表）+ §3.3（窄口径）+ §3.4（multi_ref）
+    A 层依据：v0.6 §3.1（三态）+ §3.3（A3-VERIFY / A3-OPEN）+ §3.4（形状）
 
-    三态（v0.4 §3.1 原文）：
-        PASS     source_ref 非空，且能打开
-        FAIL     source_ref 非空但确定打不开
-        UNKNOWN  为空 / 解析器无法区分「不存在」与「访问受限」
+    ⚠ v0.5 的洞（本版修）：v0.5 写「PASS = source_ref 非空，且能打开」，
+      却没规定「能打开」由谁验、用什么验。
+      ⇒ 没有验证入口的判据，落地时自动降级到最省的默认：非空 = 能打开。
+      ⇒ 而「非空」与「能打开」是两件事。
 
-    ⚠ 为什么「为空」判 UNKNOWN 而不是 FAIL（Mion 2026-11-28 补的理由）：
-        ① 若判 FAIL，「缺引用」会淹没在「引用坏了」里 —— 两者补法不同
-        ② S4 要求 unknowns 逐项等于 UNKNOWN 的规则名，
-           空引用判 FAIL 后，它不会进 unknowns 清单 ⇒ 缺失就看不见了
-        ⇒ 必须让「缺的东西」能被看见，而不是被归进「错误」。
+    A3-VERIFY-1  三态由 opener 的【结果】决定，不由 source_ref 是否非空决定：
+                   OPENED        ⇒ PASS
+                   DEF_NOT_FOUND ⇒ FAIL
+                   INCONCLUSIVE  ⇒ UNKNOWN
+    A3-VERIFY-2  无 opener ⇒ UNKNOWN，不是 PASS。
+    A3-VERIFY-3  opener_kind_declared ∈ {REAL, STUB, NONE} 必须随 A3 返回。
+    A3-VERIFY-4  必须记录【结果】，不是名字或调用次数。
 
-    窄口径只签「存在一条可打开的引用」：
-        match     = NOT_COVERED                  （事件匹配本版不做，§3.3）
-        multi_ref = NOT_TRIGGERABLE_BY_TYPE      （单值类型，§3.4 C1-TYPE-2）
+    A3-OPEN-1  opener 契约：
+                 正常返回（任意对象）        ⇒ OPENED
+                 抛 SourceNotFoundError      ⇒ DEF_NOT_FOUND ⇒ FAIL
+                 抛其他任何异常（含 TimeoutError）⇒ INCONCLUSIVE ⇒ UNKNOWN
+    A3-OPEN-2  字段名是 opener_kind_declared（不是 opener_kind）——
+               它由调用方【声明】，本阶段【无法验证】。
+    A3-OPEN-3  opened_evidence = {kind, digest}；只支持「取到了什么」，
+               不支持「取到的是对的」。
+
+    窄口径（不变）：A3 = PASS 只签「存在一条可打开的引用」，
+        match = NOT_COVERED / multi_ref = NOT_TRIGGERABLE_BY_TYPE
     """
     ref = rec.get("source_ref")
     match = "NOT_COVERED"
     multi_ref = "NOT_TRIGGERABLE_BY_TYPE"
 
-    # 1) 为空 ⇒ UNKNOWN（不是 FAIL）
+    # ⚠ opener_kind_declared 必须是三个已声明的值之一；
+    #   未声明（默认 NONE）与乱写要区分开 —— 乱写是调用方的错，不是"没声明"。
+    if opener_kind_declared not in OPENER_KINDS:
+        raise ValueError(
+            "opener_kind_declared 必须 ∈ %r，实测 %r"
+            % (sorted(OPENER_KINDS), opener_kind_declared))
+
+    def _out(verdict, evidence=None):
+        return {"verdict": verdict,
+                "match": match,
+                "multi_ref": multi_ref,
+                "opener_kind_declared": opener_kind_declared,
+                "opened_evidence": evidence}
+
+    # 1) 为空 ⇒ UNKNOWN（不是 FAIL；缺的东西要能被看见）
     if ref is None or not str(ref).strip():
-        return {"verdict": "UNKNOWN", "match": match, "multi_ref": multi_ref}
+        return _out("UNKNOWN")
 
-    # 2) 能打开？
-    #    ⚠ 本层不自己判断"打开"的含义，交给注入的 opener。
-    #      未注入时按「引用字符串非空即视为可打开」处理，
-    #      并在 describe() 里标 opener_injected_required=False。
-    if opener is not None:
-        try:
-            ok = bool(opener(ref))
-        except Exception:
-            ok = False
-        if not ok:
-            # 提供了引用，但确定打不开 ⇒ FAIL
-            return {"verdict": "FAIL", "match": match, "multi_ref": multi_ref}
+    # 2) A3-VERIFY-2：无 opener ⇒ UNKNOWN（不是 PASS）
+    if opener is None or opener_kind_declared == "NONE":
+        # ⚠ 「没验」不等于「坏了」，也不等于「能打开」。
+        #   v0.5 在这里返回 PASS，那是把「非空」当成了「能打开」。
+        return _out("UNKNOWN")
 
-    return {"verdict": "PASS", "match": match, "multi_ref": multi_ref}
+    # 3) 有 opener ⇒ 由它的【结果】决定三态（A3-VERIFY-1 / A3-OPEN-1）
+    try:
+        returned = opener(ref)
+    except SourceNotFoundError:
+        # 确定的否定：明确不存在 ⇒ FAIL
+        return _out("FAIL")
+    except Exception:
+        # A3-VERIFY-1：超时 / 访问受限 / 无法区分 / 未预期异常 ⇒ INCONCLUSIVE
+        # ⚠ 上一版在这里记为 FAIL —— 那是把「没验出结果」写成「确定打不开」。
+        return _out("UNKNOWN")
+
+    # 正常返回 ⇒ OPENED ⇒ PASS
+    # A3-OPEN-3：opened_evidence 只说明「取到了什么」，不做语义判断。
+    evidence = _make_evidence(returned)
+    return _out("PASS", evidence)
+
+
+#: opener_kind_declared 的合法值（v0.6 §3.3 A3-VERIFY-3）
+OPENER_KINDS = frozenset({"REAL", "STUB", "NONE"})
+
+
+class SourceNotFoundError(Exception):
+    """A3-OPEN-1：「确定的否定」必须能被单独说出来。
+
+    ⚠ 必须是【独立异常类型】，不得用 FileNotFoundError / ValueError / OSError 代替。
+      ⇒ 因为「确定不存在」这件事必须能被单独说出来；
+        用通用异常代替，它就会和「IO 出错」混在一起，被归到 INCONCLUSIVE。
+    """
+
+
+def _make_evidence(returned: Any) -> Dict[str, Any]:
+    """A3-OPEN-3：opened_evidence = {kind, digest}。
+
+    ⚠ 只支持「取到了什么」，不支持「取到的是对的」。
+      · kind   = 取到的东西的类型
+      · digest = 可选的内容摘要，不做语义判断
+
+    ⇒ 由 opener 的返回值决定：
+        · 返回值是 dict 且含 kind 键 ⇒ 取 kind / digest
+        · 其他任意对象 ⇒ kind 用其类型名，digest 为 None
+      ⇒ 这样既不强求 opener 构造特定类型，也总有一个「取到了什么」的记录。
+    """
+    if isinstance(returned, dict):
+        kind = returned.get("kind")
+        digest = returned.get("digest")
+        if isinstance(kind, str) and kind:
+            return {"kind": kind,
+                    "digest": digest if isinstance(digest, str) else None}
+    return {"kind": type(returned).__name__, "digest": None}
 
 
 def _origin_attribution(rec: Dict[str, Any]) -> Dict[str, str]:
@@ -198,18 +264,23 @@ def _origin_attribution(rec: Dict[str, Any]) -> Dict[str, str]:
 # ============================================================ 主入口
 
 def decide_admission(rec: Dict[str, Any],
-                     opener: Optional[Any] = None) -> Dict[str, Any]:
+                     opener: Optional[Any] = None,
+                     opener_kind_declared: str = "NONE",
+                     ) -> Dict[str, Any]:
     """判定一条记录是否够格进入可学习集合。
 
-    返回 AdmissionDecision（v0.4 §3.5）：
+    返回 AdmissionDecision（v0.6 §3.4）：
       admitted / per_rule / origin_attribution / unknowns / reason_summary
+
+    A3 的返回形状（v0.6 §3.4）：
+      {verdict, match, multi_ref, opener_kind_declared, opened_evidence}
 
     ⚠ S5：per_rule 三项【全部产出】，不因前一项 FAIL 而跳过。
       （S5 由来：否则 A2 写成 PASS 也测不出来）
     """
     a1 = _a1(rec)
     a2 = _a2(rec)
-    a3 = _a3(rec, opener)
+    a3 = _a3(rec, opener, opener_kind_declared)
 
     per_rule = {"A1": a1, "A2": a2, "A3": a3}
     verdicts = [a1["verdict"], a2["verdict"], a3["verdict"]]
@@ -294,7 +365,7 @@ NOT_CHECKED: List[Tuple[str, str]] = [
 def describe() -> Dict[str, Any]:
     """供测试与报告引用：本层实现了什么、没实现什么。"""
     return {
-        "binding": ["2df4517 (v0.5 合并定稿) blob e2d7e69f…"],
+        "binding": ["30474f4 (v0.6) blob a84e1f75…"],
         "fields_implemented": [
             "admitted",
             "per_rule.A1{verdict,reason}",

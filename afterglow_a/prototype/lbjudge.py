@@ -70,7 +70,6 @@ NONE_KNOWN = "NONE_KNOWN"
 #: 不得两两成立而第三项不成立。
 UNDETERMINED_REASONS = frozenset({
     "NO_ALTERNATIVES_REGISTERED",     # 没登记（E-18-1）
-    "PATHWAY_NOT_CONTROLLED",         # 通路未受控（§六）
 })
 
 #: 勘误006 E-24-4：三字段编码表达一件事 —— 本阶段接受，但设上限并登记。
@@ -344,7 +343,8 @@ def _valid_tristate(v: Any) -> bool:
 
 #: 生产者 evaluate_excluded 产出的字段组合（知微第三次复核的收口条件）
 #: 有整份结果时，按此检查必需字段、严格三态、理由与剩余项的内部一致性。
-_E24_REQUIRED = ("EXCLUDED", "INDETERMINATE", "excluded_undetermined",
+#: ​v0.6§4.4：INDETERMINATE 已删（与 excluded_undetermined 恒等，属冗余）
+_E24_REQUIRED = ("EXCLUDED", "excluded_undetermined",
                  "remaining", "reason")
 
 
@@ -374,7 +374,6 @@ def _validate_excluded_result(e: Dict[str, Any]) -> None:
             % (missing, sorted(e)))
 
     exc = e["EXCLUDED"]
-    ind = e["INDETERMINATE"]
     und = e["excluded_undetermined"]
     remaining = e["remaining"]
     reason = e["reason"]
@@ -385,8 +384,7 @@ def _validate_excluded_result(e: Dict[str, Any]) -> None:
             "excluded_result['EXCLUDED'] 必须是 True/False/None，实测 %r"
             "（type=%s）。整数 1 不等于 True 这件事必须显式拦住。"
             % (exc, type(exc).__name__))
-    for name, val in (("INDETERMINATE", ind),
-                      ("excluded_undetermined", und)):
+    for name, val in (("excluded_undetermined", und),):
         if not isinstance(val, bool):
             raise ValueError(
                 "excluded_result[%r] 必须是 bool，实测 %r（type=%s）"
@@ -402,12 +400,11 @@ def _validate_excluded_result(e: Dict[str, Any]) -> None:
             "未登记的 reason：%r。已登记的有 %r。"
             % (reason, sorted(ALLOWED_REASONS)))
 
-    # ② E-24-2 三者同时（不得两两成立而第三项不成立）
+    # ② E-24-2 二者同时（v0.6：INDETERMINATE 已删，只剩这一对）
+    #    ⚠ v0.5 时代这里是「三者同时」，含 INDETERMINATE。
+    #      Mion v0.6 裁定③ 删掉它，因为两者恒等 ⇒ 必有一个冗余。
+    #    ⇒ 现在只有一对：EXCLUDED is None ⇔ excluded_undetermined
     is_none = (exc is None)
-    if is_none != ind:
-        raise ValueError(
-            "E-24-2 violated：EXCLUDED is None=%r 但 INDETERMINATE=%r"
-            % (is_none, ind))
     if is_none != und:
         raise ValueError(
             "E-24-2 violated：EXCLUDED is None=%r 但 "
@@ -491,14 +488,21 @@ def _require_bool(value: Any, field: str) -> bool:
 
 
 #: 所有【允许出现】的 reason 值（含 evaluate_excluded 与判不出原因集）
+#: ⚠ v0.6 裁定②：PATHWAY_NOT_CONTROLLED 从 B4 的 ALLOWED_REASONS 移出，
+#:   只留在 MECH 侧。
+#:   Mion：「B4 的理由集里根本没有「通路受控」这件事 —— 那是 MECH 的。」
+#:   它与 DETECTED 不同：DETECTED 是「判据上有定义、本阶段够不到」（保留 + 不可达测试）；
+#:   它是「放错集合」（挪走）。
 ALLOWED_REASONS = frozenset({
     "ALTERNATIVES_ALL_EXCLUDED",
     "ALTERNATIVES_NOT_ALL_EXCLUDED",
     "POSITIVE_CONTROL_FAILED",
     "NEGATIVE_CONTROL_REPRODUCED_DRIFT",
     "NO_ALTERNATIVES_REGISTERED",
-    "PATHWAY_NOT_CONTROLLED",
 })
+
+#: MECH 侧的 reason（不属于 B4 的理由集）
+MECH_REASONS = frozenset({"PATHWAY_NOT_CONTROLLED"})
 
 
 def _reason_from(excluded_result: Optional[Dict[str, Any]],
@@ -692,7 +696,6 @@ def _pack_excluded(excluded: Optional[bool], reason: str,
     is_none = (excluded is None)
     return {
         "EXCLUDED": excluded,
-        "INDETERMINATE": is_none,
         "excluded_undetermined": is_none,
         "remaining": list(remaining),
         "reason": reason,
@@ -1154,36 +1157,36 @@ def check_e21_invariant(result: Dict[str, Any]) -> None:
       若将来要加第四个字段表达同一件事，说明形状该换 —— 不许继续加。
     """
     value = result.get("EXCLUDED")
-    flag = result.get("INDETERMINATE")
     undetermined = result.get("excluded_undetermined")
     reason = result.get("reason")
 
+    # ①a v0.6 裁定③：已删字段不得静默存在
+    #   ⚠ 即使它已不在必需字段里，
+    #     带着它的结果也不能通过 ——
+    #     否则「删了但没真删」会一直潜伏。
+    if "INDETERMINATE" in result:
+        raise ValueError(
+            "v0.6 裁定③ violated: excluded 结果不得再带 "
+            "INDETERMINATE 字段（已删：与 excluded_undetermined 恒等）")
+
     # ① 必须是三态之一，不是别的
+    #   ⚠ v0.6：INDETERMINATE 字段已删（恒等冗余），
+    #     所以这里只校两项。
     if value not in (True, False, None):
         raise ValueError(
             "E-21-1 violated: EXCLUDED 必须 ∈ {True, False, None}，实测 %r"
             % (value,))
-    if not isinstance(flag, bool):
-        raise ValueError(
-            "E-21-1 violated: INDETERMINATE 必须是 bool，实测 %r" % (flag,))
     if not isinstance(undetermined, bool):
         raise ValueError(
             "E-24-2 violated: excluded_undetermined 必须是 bool，实测 %r"
             % (undetermined,))
 
-    # ② E-21-1：两字段双向
+    # ② E-24-2：EXCLUDED is None ⇔ excluded_undetermined
     is_none = (value is None)
-    if is_none != flag:
-        raise ValueError(
-            "E-21-1 violated（双向）：EXCLUDED is None=%r 但 "
-            "INDETERMINATE=%r；两者必须同时成立或同时不成立"
-            % (is_none, flag))
-
-    # ③ E-24-2：第三项（undetermined 字段）也必须同时
     if is_none != undetermined:
         raise ValueError(
             "E-24-2 violated：EXCLUDED is None=%r 但 "
-            "excluded_undetermined=%r；三者必须同时成立"
+            "excluded_undetermined=%r；两者必须同时成立"
             % (is_none, undetermined))
 
     # ④ E-24-2：reason 也必须同时（判不出 ↔ reason 属于判不出的原因集）
@@ -1191,7 +1194,7 @@ def check_e21_invariant(result: Dict[str, Any]) -> None:
     if is_none != reason_in_undetermined:
         raise ValueError(
             "E-24-2 violated：EXCLUDED is None=%r 但 reason=%r"
-            "（是否属于判不出原因集=%r）；三者必须同时成立"
+            "（是否属于判不出原因集=%r）；两者必须同时成立"
             % (is_none, reason, reason_in_undetermined))
 
 
@@ -1224,7 +1227,7 @@ def wording_for(reason: str, n_unexcluded: int = 0) -> str:
 def describe() -> Dict[str, Any]:
     return {
         "binding": [
-            "2df4517 (v0.5 合并定稿) blob e2d7e69f…",
+            "30474f4 (v0.6) blob a84e1f75…",
         ],
         "authorization": {
             "r1": "CLOSED_LIMITED_SCOPE（凌翼 2026-11-29，固定点 9e695e76）",

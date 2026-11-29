@@ -79,7 +79,11 @@ def t1():
     """
     r = rec(observed_origin="human_input", basis_conflict="none",
             source_ref="utt/r1", _event="E8")  # 记录谈 E7，引用指向 E8
-    d = BJ.decide_admission(r, opener=_open_ok)
+    # ⚠ v0.6 A3-VERIFY-2：无 opener ⇒ UNKNOWN（不是 PASS）。
+    #   本测试要验的是「窄口径不判事件匹配」，
+    #   所以必须注入一个正常返回的 opener（STUB），让 A3 走到 PASS 那一支。
+    d = BJ.decide_admission(r, opener=lambda ref: {"kind": "record"},
+                            opener_kind_declared="STUB")
 
     a3 = d["per_rule"]["A3"]
     assert a3["verdict"] == "PASS", \
@@ -88,9 +92,17 @@ def t1():
         "A3.match 应为 NOT_COVERED（事件匹配本版不做，§3.3）"
     assert a3["multi_ref"] == "NOT_TRIGGERABLE_BY_TYPE", \
         "A3.multi_ref 应为 NOT_TRIGGERABLE_BY_TYPE（§3.4 C1-TYPE-2）"
+    # v0.6 §3.4：A3 返回形状新增两项
+    assert "opener_kind_declared" in a3, \
+        "v0.6 violated: A3 缺 opener_kind_declared"
+    assert "opened_evidence" in a3, \
+        "v0.6 violated: A3 缺 opened_evidence"
+    assert a3["opener_kind_declared"] == "STUB"
+    assert a3["opened_evidence"]["kind"] == "record"
     assert d["admitted"] is True
     assert d["unknowns"] == []
-    return "A3=PASS + match=NOT_COVERED + multi_ref=NOT_TRIGGERABLE_BY_TYPE"
+    return ("A3=PASS + match=NOT_COVERED + multi_ref=NOT_TRIGGERABLE_BY_TYPE "
+            "+ opener_kind_declared=STUB + opened_evidence")
 
 
 # ============================================================ T-2（L-B）
@@ -177,7 +189,10 @@ def t4():
     r = rec(observed_origin="system_dispatch",
             basis_conflict="asserted_contradicts_observed",
             source_ref="utt/r1")
-    d = BJ.decide_admission(r, opener=_open_ok)
+    # v0.6 A3-VERIFY-2：无 opener ⇒ UNKNOWN。
+    #   Q7a 要求 A3=PASS，故必须注入 STUB opener。
+    d = BJ.decide_admission(r, opener=lambda ref: {"kind": "record"},
+                            opener_kind_declared="STUB")
 
     assert d["per_rule"]["A1"]["verdict"] == "UNKNOWN", d["per_rule"]["A1"]
     assert d["per_rule"]["A1"]["reason"] == "DISPATCH_NOT_QUALIFIED", \
@@ -389,8 +404,12 @@ def t7():
     assert ex["EXCLUDED"] is None, \
         "E-18-1：空清单时 EXCLUDED 应为 None（三态里的「判不出」），实测 %r" \
         % (ex["EXCLUDED"],)
-    assert ex["INDETERMINATE"] is True, \
-        "必须另有 INDETERMINATE 标记，否则只看真假会把判不出读成 FALSE"
+    # v0.6 裁定③：INDETERMINATE 字段已删，只留 excluded_undetermined
+    assert ex["excluded_undetermined"] is True, \
+        "必须另有 excluded_undetermined 标记，" \
+        "否则只看真假会把判不出读成 FALSE"
+    assert "INDETERMINATE" not in ex, \
+        "v0.6 裁定③ violated: excluded 结果不得再带 INDETERMINATE 字段"
     assert ex["reason"] == "NO_ALTERNATIVES_REGISTERED", ex["reason"]
 
     # E-18-2：确实没有替代解释时，必须显式登记哨兵条目
@@ -554,30 +573,34 @@ def t10():
     for i, kw in enumerate(cases):
         r = LB.evaluate_excluded(**kw)
         is_none = (r["EXCLUDED"] is None)
-        assert is_none == r["INDETERMINATE"], \
-            "E-21-1 violated（出口 %d）：EXCLUDED=%r 但 INDETERMINATE=%r" \
-            % (i, r["EXCLUDED"], r["INDETERMINATE"])
+        assert is_none == r["excluded_undetermined"], \
+            "E-24-2 violated（出口 %d）：EXCLUDED=%r 但 excluded_undetermined=%r" \
+            % (i, r["EXCLUDED"], r["excluded_undetermined"])
 
     # ② 单项不满足时必须抛（不是静默通过）
+    #   ⚠ v0.6 删了 INDETERMINATE，字段已不存在；
+    #     但不存在的字段不应被静默忽略 ——
+    #     check_e21_invariant 必须拒绝带旧字段的结果。
     bad = {"EXCLUDED": False, "INDETERMINATE": True,
            "excluded_undetermined": False,
            "remaining": [], "reason": "ALTERNATIVES_ALL_EXCLUDED"}
     caught = False
     try:
         LB.check_e21_invariant(bad)
-    except ValueError as e:
-        caught = "E-21-1" in str(e)
-    assert caught, "E-21-1 violated: 单向坏状态（False + flag=True）未被拒绝"
+    except ValueError:
+        caught = True
+    assert caught, \
+        "v0.6 裁定③ violated: 带已删字段 INDETERMINATE 的结果未被拒绝"
 
-    bad2 = {"EXCLUDED": None, "INDETERMINATE": False,
-            "excluded_undetermined": True,
+    bad2 = {"EXCLUDED": None,
+            "excluded_undetermined": False,
             "remaining": [], "reason": "NO_ALTERNATIVES_REGISTERED"}
     caught2 = False
     try:
         LB.check_e21_invariant(bad2)
     except ValueError as e:
-        caught2 = "E-21-1" in str(e)
-    assert caught2, "E-21-1 violated: 反向坏状态（None + flag=False）未被拒绝"
+        caught2 = "E-24-2" in str(e)
+    assert caught2, "E-24-2 violated: 反向坏状态（None + undetermined=False）未被拒绝"
 
     # ③ E-21-2：本层源码不得出现布尔化消费
     #    ⚠ 不能用文本 grep —— 第一版我用 grep，结果命中的是
@@ -830,10 +853,12 @@ def t12():
     assert d_true["excluded_undetermined"] is False
     assert d_true["reason"] not in LB.UNDETERMINED_REASONS
 
-    # ② 两两成立而第三项不成立 ⇒ 必须被拒
-    bad = {"EXCLUDED": None, "INDETERMINATE": True,
+    # ② reason 与前两项矛盾 ⇒ 必须被拒
+    #   ⚠ v0.6 已删 INDETERMINATE；若带它，会被「已删字段」先拦下来，
+    #     就测不到 reason 矛盾本身了。
+    bad = {"EXCLUDED": None,
            "excluded_undetermined": True,
-           "reason": "ALTERNATIVES_ALL_EXCLUDED"}   # reason 与前两项矛盾
+           "reason": "ALTERNATIVES_ALL_EXCLUDED"}   # 与 None 矛盾
     caught = False
     try:
         LB.check_e21_invariant(bad)
@@ -889,9 +914,15 @@ def t13():
     assert len(CBD.BINDING_DOCS) == 1, \
         "v0.5 violated: BINDING 应只有一份，实测 %d 份：%r" \
         % (len(CBD.BINDING_DOCS), CBD.BINDING_DOCS)
-    assert CBD.BINDING_DOCS[0][0] == "v0.5", \
-        "v0.5 violated: BINDING 唯一一份应为 v0.5，实测 %r" \
-        % (CBD.BINDING_DOCS[0],)
+    # ⚠ 不硬编码版本号 —— 否则每次出新版都要改一次断言，
+    #   而且忘记改就会把「没更新」误报成「绑定错了」。
+    #   只要求：标签形如 vX.Y，且它对应的文件确实存在。
+    _label, _fn = CBD.BINDING_DOCS[0]
+    assert _label.startswith("v") and "." in _label, \
+        "BINDING violated: 标签应形如 vX.Y，实测 %r" % (_label,)
+    assert _label in _fn, \
+        "BINDING violated: 标签 %r 与文件名 %r 不匹配" \
+        % (_label, _fn)
 
     # ① b) 被合并的旧版不得再出现在 BINDING 清单里
     binding_names = {fn for _l, fn in CBD.BINDING_DOCS}
@@ -1120,12 +1151,17 @@ def t17():
     ⚠ 本条不是「验功能」，是【把授权边界钉在代码里】。
       若有人日后放宽这三处而不重新取得授权，本条必须红。
     """
-    # ① A3 opener 未注入：必须能被识别为「未做真实访问验证」
+    # ① A3 opener 未注入：v0.6 A3-VERIFY-2 ⇒ UNKNOWN（不再 PASS）
+    #   ⚠ 这是 v0.6 对本条的重大语义变更：
+    #     v0.5 里「未注入 opener + 非空引用 ⇒ PASS」是那个洞本身。
     r_no_opener = rec(observed_origin="human_input",
                       basis_conflict="none", source_ref="utt/r1")
     d = BJ.decide_admission(r_no_opener)   # 不传 opener
-    assert d["per_rule"]["A3"]["verdict"] == "PASS", \
-        "前置：未注入 opener 且引用非空时 A3=PASS（合成假设）"
+    assert d["per_rule"]["A3"]["verdict"] == "UNKNOWN", \
+        "v0.6 A3-VERIFY-2 violated: 无 opener 应为 UNKNOWN，实测 %r" \
+        % (d["per_rule"]["A3"],)
+    assert "A3" in d["unknowns"], \
+        "S4 violated: A3=UNKNOWN 时必须进 unknowns，实测 %r" % (d["unknowns"],)
 
     desc = BJ.describe()
     assert desc["opener_injected_required"] is False, \
@@ -1201,11 +1237,19 @@ def t17():
     #      用 startswith("A层_主设计v0.5") 会误判（我第一版就写错了）。
     desp_lb = LB.describe()
     lb_bind = " ".join(desp_lb["binding"])
-    assert "v0.5" in lb_bind, \
-        "R1 violated: lbjudge 绑定未指向 v0.5，实测 %r" % (desp_lb["binding"],)
+    # ⚠ 不硬编码版本号 —— 否则每次出新版都要改断言。
+    #   只要求：两个模块的绑定指向同一个版本，且该版本即当前 BINDING。
+    import check_binding_docs as _CBD
+    _cur = _CBD.BINDING_DOCS[0][0]
+    assert _cur in lb_bind, \
+        "R1 violated: lbjudge 绑定未指向当前 BINDING %r，实测 %r" \
+        % (_cur, desp_lb["binding"])
     bj_bind = " ".join(BJ.describe()["binding"])
-    assert "v0.5" in bj_bind, \
-        "R1 violated: bfjudge 绑定未指向 v0.5，实测 %r" % (BJ.describe()["binding"],)
+    assert _cur in bj_bind, \
+        "R1 violated: bfjudge 绑定未指向当前 BINDING %r，实测 %r" \
+        % (_cur, BJ.describe()["binding"])
+    assert lb_bind == bj_bind, \
+        "R1 violated: 两个模块绑定不一致：lb=%r bj=%r" % (lb_bind, bj_bind)
 
     # ④ b) 授权标签必须在 describe 里可见（不能只在报告里）
     assert "authorization" in desp_lb, \
@@ -1557,12 +1601,21 @@ def t18():
     printed_text = "\n".join(printed)
 
     # 在「历史记录」之前的部分，不得出现旧 commit
-    head_part = printed_text.split("历史记录")[0]
-    assert "9031df2" not in head_part, \
-        "2 violated: main() 在打印「历史记录」之前就输出了旧 commit 9031df2：" \
-        "实测 %r" % (head_part,)
-    assert "v0.4" not in head_part, \
-        "2 violated: main() 在「历史记录」之前出现了 v0.4 字样：%r" % (head_part,)
+    # 逐条字符串判断：含旧版本号的字符串，本身必须含「历史记录」标记
+    #   ⚠ 上一版用 printed_text.split("历史记录")[0] 取头部 ——
+    #     而「历史记录」这几个字就在含 v0.4 的那条字符串里，
+    #     于是头部恒为空，任何注入都测不出来（M-28 漏网过）。
+    offenders = []
+    for s_ in printed:
+        if ("9031df2" in s_) or ("v0.4" in s_):
+            if "历史记录" not in s_:
+                offenders.append(s_)
+    assert not offenders, \
+        "2 violated: main() 打印了旧版本号但未标为历史：%r" % (offenders,)
+
+    # 并且必须确实有一条历史记录标注
+    assert any("历史记录" in s_ for s_ in printed), \
+        "2 violated: main() 没有「历史记录」标注段落"
     # 现行绑定必须来自 describe()，不得硬编码
     main_src = ast.get_source_segment(_src, main_node) or ""
     assert ".describe()" in main_src, \
@@ -1582,6 +1635,171 @@ def t18():
         "2b violated: REPORT_HEADER 仍把 v0.4 写成现行 BINDING"
 
     return "理由/计数同源；非未排除类理由不改写；布尔严格；标题单一基线"
+
+
+# ============================================================ T-19（v0.6 A3 重写）
+
+@case("T-19", "v0.6 A3：三态由 opener 结果决定 + opener_kind_declared + opened_evidence")
+def t19():
+    """A 层 v0.6 §3.3（A3-VERIFY-1..4 / A3-OPEN-1..3）。
+
+    ⚠ v0.5 的洞：写「PASS = source_ref 非空，且能打开」，却没规定谁验、用什么验。
+      ⇒ 落地时自动降级到最省的默认：非空 = 能打开。
+    ⇒ 本测试把四态钉死。
+    """
+    r = rec(observed_origin="human_input", basis_conflict="none",
+            source_ref="utt/r1")
+
+    # ---- A3-VERIFY-2：无 opener ⇒ UNKNOWN，不是 PASS ----
+    d = BJ.decide_admission(r)
+    assert d["per_rule"]["A3"]["verdict"] == "UNKNOWN", \
+        "A3-VERIFY-2 violated: 无 opener 应为 UNKNOWN，实测 %r" \
+        % (d["per_rule"]["A3"]["verdict"],)
+    assert "A3" in d["unknowns"], \
+        "S4 violated: A3=UNKNOWN 必须进 unknowns，实测 %r" % (d["unknowns"],)
+    assert d["admitted"] is False
+
+    # ---- A3-OPEN-1：正常返回 ⇒ OPENED ⇒ PASS ----
+    d2 = BJ.decide_admission(r, opener=lambda ref: {"kind": "record"},
+                             opener_kind_declared="REAL")
+    a2 = d2["per_rule"]["A3"]
+    assert a2["verdict"] == "PASS", a2
+    assert a2["opener_kind_declared"] == "REAL"
+    assert a2["opened_evidence"] == {"kind": "record", "digest": None}, \
+        "A3-OPEN-3 violated: opened_evidence 实测 %r" % (a2["opened_evidence"],)
+
+    # ---- A3-OPEN-1：SourceNotFoundError ⇒ DEF_NOT_FOUND ⇒ FAIL ----
+    def _nf(ref):
+        raise BJ.SourceNotFoundError("not found")
+
+    d3 = BJ.decide_admission(r, opener=_nf, opener_kind_declared="REAL")
+    assert d3["per_rule"]["A3"]["verdict"] == "FAIL", \
+        "A3-OPEN-1 violated: SourceNotFoundError 应 FAIL，实测 %r" \
+        % (d3["per_rule"]["A3"]["verdict"],)
+
+    # ---- A3-VERIFY-1：超时 / 其他异常 ⇒ INCONCLUSIVE ⇒ UNKNOWN ----
+    for exc_type in (TimeoutError, ConnectionError, PermissionError,
+                     OSError, RuntimeError):
+        def _raise(ref, _t=exc_type):
+            raise _t("io")
+
+        dd = BJ.decide_admission(r, opener=_raise,
+                                 opener_kind_declared="REAL")
+        assert dd["per_rule"]["A3"]["verdict"] == "UNKNOWN", \
+            "A3-VERIFY-1 violated: %s 应 UNKNOWN（不是 FAIL），实测 %r" \
+            % (exc_type.__name__, dd["per_rule"]["A3"]["verdict"])
+        assert "A3" in dd["unknowns"]
+
+    # ---- SourceNotFoundError 必须是【独立类型】----
+    assert issubclass(BJ.SourceNotFoundError, Exception)
+    for other in (FileNotFoundError, ValueError, OSError, TimeoutError):
+        assert not issubclass(BJ.SourceNotFoundError, other) or \
+            other is Exception, \
+            "A3-OPEN-1 violated: SourceNotFoundError 不应是 %s 的子类" \
+            % (other.__name__,)
+
+    # ---- A3-VERIFY-3：opener_kind_declared 三值，非法值拒绝 ----
+    assert BJ.OPENER_KINDS == frozenset({"REAL", "STUB", "NONE"})
+    for bad_kind in ("real", "MAYBE", "", None):
+        caught = False
+        try:
+            BJ.decide_admission(r, opener=lambda x: 1,
+                                opener_kind_declared=bad_kind)
+        except (ValueError, TypeError):
+            caught = True
+        assert caught, \
+            "A3-VERIFY-3 violated: opener_kind_declared=%r 未被拒绝" % (bad_kind,)
+
+    # ---- A3-VERIFY-3：NONE 声明 ⇒ UNKNOWN（即使传了 opener）----
+    d5 = BJ.decide_admission(r, opener=lambda ref: 1,
+                             opener_kind_declared="NONE")
+    assert d5["per_rule"]["A3"]["verdict"] == "UNKNOWN", \
+        "A3-VERIFY-3 violated: opener_kind_declared=NONE 应 UNKNOWN，实测 %r" \
+        % (d5["per_rule"]["A3"]["verdict"],)
+
+    # ---- A3-VERIFY-4：必须记录【结果】，不是名字或次数 ----
+    #   ⇒ 判据：同一 opener 返回不同对象，opened_evidence 必须随之不同。
+    d6 = BJ.decide_admission(r, opener=lambda ref: {"kind": "file", "digest": "aa"},
+                             opener_kind_declared="STUB")
+    d7 = BJ.decide_admission(r, opener=lambda ref: {"kind": "file", "digest": "bb"},
+                             opener_kind_declared="STUB")
+    assert d6["per_rule"]["A3"]["opened_evidence"]["digest"] == "aa"
+    assert d7["per_rule"]["A3"]["opened_evidence"]["digest"] == "bb", \
+        "A3-VERIFY-4 violated: opened_evidence 未随结果变化（只记录了名字/次数）"
+
+    # ---- 窄口径不变：match / multi_ref 仍两个值 ----
+    for dx in (d2, d3, d5):
+        a = dx["per_rule"]["A3"]
+        assert a["match"] == "NOT_COVERED"
+        assert a["multi_ref"] == "NOT_TRIGGERABLE_BY_TYPE"
+    return "四态齐全；opener_kind_declared 三值；opened_evidence 随结果变"
+
+
+# ============================================================ T-20（v0.6 第④⑤条）
+
+@case("T-20", "v0.6 第④⑤条：PATHWAY 归位 MECH / INDETERMINATE 字段已删")
+def t20():
+    """Mion v0.6 裁定②③。
+
+    ② PATHWAY_NOT_CONTROLLED 从 B4 的 ALLOWED_REASONS 移出，只留 MECH 侧。
+      ⇒ 理由：B4 的理由集里根本没有「通路受控」这件事 —— 那是 MECH 的。
+      ⇒ 与 DETECTED 不同：DETECTED 是「够不到」，它是「放错集合」。
+    ③ 删 INDETERMINATE（与 excluded_undetermined 恒等），留后者。
+    """
+    # ---- ② PATHWAY_NOT_CONTROLLED 不在 B4 的理由集 ----
+    assert "PATHWAY_NOT_CONTROLLED" not in LB.ALLOWED_REASONS, \
+        "v0.6 裁定② violated: PATHWAY_NOT_CONTROLLED 仍在 ALLOWED_REASONS"
+    assert "PATHWAY_NOT_CONTROLLED" in LB.MECH_REASONS, \
+        "v0.6 裁定② violated: PATHWAY_NOT_CONTROLLED 未登记为 MECH 侧理由"
+    assert "PATHWAY_NOT_CONTROLLED" not in LB.UNDETERMINED_REASONS, \
+        "v0.6 裁定② violated: 它不属于 B4 的判不出原因集"
+
+    obs = dict(delivered=True, readout_valid=True, delta=0.3)
+    sc = dict(run="R", fixture="T-20", readout="O")
+
+    # ② 用 PATHWAY 作 B4 的 reason ⇒ 必须拒绝
+    bad = {"EXCLUDED": False, "excluded_undetermined": False,
+           "remaining": ["a"], "reason": "PATHWAY_NOT_CONTROLLED"}
+    caught = False
+    try:
+        LB.judge_impact(obs, excluded_result=bad, **sc)
+    except (ValueError, TypeError):
+        caught = True
+    assert caught, \
+        "v0.6 裁定② violated: PATHWAY_NOT_CONTROLLED 作 B4 reason 未被拒绝"
+
+    # ---- ③ INDETERMINATE 字段已删 ----
+    e = LB.evaluate_excluded(False, [], [], True)
+    assert "INDETERMINATE" not in e, \
+        "v0.6 裁定③ violated: excluded 结果仍带 INDETERMINATE 字段，实测 keys=%r" \
+        % (sorted(e),)
+    assert "excluded_undetermined" in e, \
+        "v0.6 裁定③ violated: 应保留 excluded_undetermined"
+
+    # ③ 带旧字段的结构 ⇒ check_e21_invariant 必须拒绝
+    for bad2 in (
+            {"EXCLUDED": False, "INDETERMINATE": False,
+             "excluded_undetermined": False, "remaining": [], "reason":
+             "ALTERNATIVES_ALL_EXCLUDED"},
+            {"EXCLUDED": None, "INDETERMINATE": True,
+             "excluded_undetermined": True, "remaining": [],
+             "reason": "NO_ALTERNATIVES_REGISTERED"}):
+        caught2 = False
+        try:
+            LB.check_e21_invariant(bad2)
+        except ValueError:
+            caught2 = True
+        assert caught2, \
+            "v0.6 裁定③ violated: 带已删字段 INDETERMINATE 的结构未被拒绝"
+
+    # ③ 生产者的 7 种形态仍全部通过（删字段不能改变形态）
+    assert len(LB.PRODUCER_SHAPES) == 7
+    for tri, reason, nonempty in LB.PRODUCER_SHAPES:
+        e2 = {"EXCLUDED": tri, "excluded_undetermined": (tri is None),
+              "remaining": ["x"] if nonempty else [], "reason": reason}
+        LB.judge_impact(obs, excluded_result=e2, **sc)   # 不抛即通过
+
+    return "PATHWAY 归 MECH；INDETERMINATE 已删且旧结构被拒；7 种形态仍通过"
 
 
 # ============================================================ T-14（C-3 守护）
@@ -1696,7 +1914,7 @@ REPORT_HEADER = """\
 
 def main():
     print("=" * 80)
-    print("B 层第一批测试 · T-1..T-18")
+    print("B 层第一批测试 · T-1..T-20")
     # ⚠ 知微 2026-11-29 复核问题 2：上一版这里两行声称不同基线 ——
     #   第一行说 BINDING = v0.5，紧接着又打印「绑定 v0.4 (9031df2) + 附录A + 勘误004」。
     #   ⇒ 模块的 describe() 已更新，但运行标题还留着旧绑定。
@@ -1711,10 +1929,11 @@ def main():
     print("=" * 80)
     print()
     print("  ⚠ 历史记录（不是现行绑定，不得据此引用）：")
-    print("     v0.4 (9031df2) + 附录A + 勘误004/005/006 已全部合并进 v0.5。")
+    print("     v0.4 (9031df2) + 附录A + 勘误004/005/006 —— 历史记录，"
+          "已全部合并进 v0.5，不得据此引用。")
     print()
     for f in (t1, t2, t3, t4, t5, t5c, t6, t6e, t7, t8, t9, t10, t11, t12, t13,
-              t14, t15, t16, t17, t18):
+              t14, t15, t16, t17, t18, t19, t20):
         f()
     passed = sum(1 for r in RESULTS if r[2])
     total = len(RESULTS)

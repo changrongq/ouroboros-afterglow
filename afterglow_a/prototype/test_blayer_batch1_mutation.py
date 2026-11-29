@@ -735,8 +735,8 @@ def main():
     def patch_t18c():
         with io.open(t_path2, encoding="utf-8") as fh:
             src = fh.read()
-        old = '    print("B 层第一批测试 · T-1..T-18")\n'
-        new = ('    print("B 层第一批测试 · T-1..T-18")\n'
+        old = '    print("B 层第一批测试 · T-1..T-20")\n'
+        new = ('    print("B 层第一批测试 · T-1..T-20")\n'
                '    print("  绑定 v0.4 (9031df2) + 附录A")\n')
         with io.open(t_path2, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(src.replace(old, new, 1))
@@ -744,9 +744,9 @@ def main():
     def unpatch_t18c():
         with io.open(t_path2, encoding="utf-8") as fh:
             src = fh.read()
-        old = ('    print("B 层第一批测试 · T-1..T-18")\n'
+        old = ('    print("B 层第一批测试 · T-1..T-20")\n'
                '    print("  绑定 v0.4 (9031df2) + 附录A")\n')
-        new = '    print("B 层第一批测试 · T-1..T-18")\n'
+        new = '    print("B 层第一批测试 · T-1..T-20")\n'
         with io.open(t_path2, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(src.replace(old, new, 1))
     mutate("M-28", "运行标题手写旧版本号（知微问题 2）", patch_t18c,
@@ -922,6 +922,104 @@ def main():
     mutate("M-41", "白名单漏掉控制类理由的非空清单两格（误拒真实输出）",
            patch_t18n,
            lambda: setattr(LB, "PRODUCER_SHAPES", orig_shapes), "t18")
+
+    # ================================================================
+    # v0.6（Mion 30474f4）：A3 三态 / PATHWAY 归位 / INDETERMINATE 删除
+    # ================================================================
+
+    # ---------------- M-42：无 opener 退回 v0.5 的 PASS（洞的复现）
+    orig_a3 = BJ._a3
+
+    def patch_t19():
+        def bad(rec_, opener=None, opener_kind_declared="NONE"):
+            d = orig_a3(rec_, opener, opener_kind_declared)
+            if opener is None and d["verdict"] == "UNKNOWN":
+                d["verdict"] = "PASS"          # v0.5 的行为：非空即能打开
+            return d
+        BJ._a3 = bad
+    mutate("M-42", "无 opener 退回 v0.5 的 PASS（洞复现）", patch_t19,
+           lambda: setattr(BJ, "_a3", orig_a3), "t19")
+
+    # ---------------- M-43：超时退回 FAIL（把「没验出」写成「确定打不开」）
+    def patch_t19b():
+        def bad(rec_, opener=None, opener_kind_declared="NONE"):
+            try:
+                if opener is not None and opener_kind_declared != "NONE":
+                    opener(rec_.get("source_ref"))
+            except BJ.SourceNotFoundError:
+                pass
+            except Exception:
+                # 错误：任何异常都判 FAIL
+                return {"verdict": "FAIL", "match": "NOT_COVERED",
+                        "multi_ref": "NOT_TRIGGERABLE_BY_TYPE",
+                        "opener_kind_declared": opener_kind_declared,
+                        "opened_evidence": None}
+            return orig_a3(rec_, opener, opener_kind_declared)
+        BJ._a3 = bad
+    mutate("M-43", "超时退回 FAIL（没验出写成确定打不开）", patch_t19b,
+           lambda: setattr(BJ, "_a3", orig_a3), "t19")
+
+    # ---------------- M-44：A3 返回形状丢掉 opener_kind_declared / opened_evidence
+    def patch_t19c():
+        def bad(rec_, opener=None, opener_kind_declared="NONE"):
+            d = orig_a3(rec_, opener, opener_kind_declared)
+            d.pop("opener_kind_declared", None)
+            d.pop("opened_evidence", None)
+            return d
+        BJ._a3 = bad
+    mutate("M-44", "A3 形状丢 opener_kind_declared / opened_evidence",
+           patch_t19c, lambda: setattr(BJ, "_a3", orig_a3), "t19")
+
+    # ---------------- M-45：opened_evidence 只记名字不记结果
+    orig_make_ev = BJ._make_evidence
+
+    def patch_t19d():
+        BJ._make_evidence = lambda returned: {"kind": "unknown", "digest": None}
+    mutate("M-45", "opened_evidence 只记常量不记结果（A3-VERIFY-4）",
+           patch_t19d,
+           lambda: setattr(BJ, "_make_evidence", orig_make_ev), "t19")
+
+    # ---------------- M-46：opener_kind_declared 不再校验
+    def patch_t19e():
+        def bad(rec_, opener=None, opener_kind_declared="NONE"):
+            return orig_a3(rec_, opener, "NONE" if opener is None else "REAL")
+        BJ._a3 = bad
+    mutate("M-46", "opener_kind_declared 被改写/不校验", patch_t19e,
+           lambda: setattr(BJ, "_a3", orig_a3), "t19")
+
+    # ---------------- M-47：PATHWAY_NOT_CONTROLLED 放回 B4 的理由集
+    orig_allowed2 = LB.ALLOWED_REASONS
+
+    def patch_t20():
+        LB.ALLOWED_REASONS = frozenset(orig_allowed2
+                                       | {"PATHWAY_NOT_CONTROLLED"})
+    mutate("M-47", "PATHWAY_NOT_CONTROLLED 放回 B4 理由集（v0.6 裁定②）",
+           patch_t20,
+           lambda: setattr(LB, "ALLOWED_REASONS", orig_allowed2), "t20")
+
+    # ---------------- M-48：INDETERMINATE 字段复活
+    orig_pack2 = LB._pack_excluded
+
+    def patch_t20b():
+        def bad(excluded, reason, remaining):
+            d = orig_pack2(excluded, reason, remaining)
+            d["INDETERMINATE"] = (excluded is None)
+            return d
+        LB._pack_excluded = bad
+    mutate("M-48", "INDETERMINATE 字段复活（v0.6 裁定③）", patch_t20b,
+           lambda: setattr(LB, "_pack_excluded", orig_pack2), "t20")
+
+    # ---------------- M-49：check_e21_invariant 不拒绝已删字段
+    orig_inv2 = LB.check_e21_invariant
+
+    def patch_t20c():
+        def bad(result):
+            r = dict(result)
+            r.pop("INDETERMINATE", None)
+            return orig_inv2(r)
+        LB.check_e21_invariant = bad
+    mutate("M-49", "不拒绝已删字段 INDETERMINATE", patch_t20c,
+           lambda: setattr(LB, "check_e21_invariant", orig_inv2), "t20")
 
     # ---------------- 汇总
     total = len(OUT)
