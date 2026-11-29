@@ -1284,10 +1284,48 @@ def t18():
         "1d violated: 标量 True 与整份结果 False 冲突时未报输入错误 —— " \
         "上一版会按标量签出 ESTABLISHED"
 
-    # 1d 反向：标量 None 与结果一致时不得误报（None 作为「未传」的兼容入口）
-    d_ok = LB.judge_impact(obs, None, excluded_result=e_conf, **sc)
+    # 1d 反向：省略标量（只给整份结果）⇒ 以整份结果为唯一依据
+    #   ⚠ 知微第三次复核：必须区分「没有提供标量」与「提供了未知」。
+    #     上一版我用「显式 None 当作省略」，那是把两种情形混成一件事。
+    #     ⇒ 现在用 _UNSET 哨兵：省略 ⇒ 跳过比较；显式 None ⇒ 必须核对。
+    d_ok = LB.judge_impact(obs, excluded_result=e_conf, **sc)
     assert d_ok["B4"] == "INDETERMINATE", \
         "1d violated: 只给整份结果时应以它为唯一依据"
+    assert d_ok["EXCLUDED"] is False
+
+    # 1d 反向二：显式 None 与结果 False 冲突 ⇒ 必须报错
+    caught_none = False
+    try:
+        LB.judge_impact(obs, None, excluded_result=e_conf, **sc)
+    except ValueError as exc:
+        caught_none = "输入冲突" in str(exc)
+    assert caught_none, \
+        "1d violated: 显式 excluded=None 与结果 False 不一致时未报错 —— " \
+        "把「显式未知」当成了「没提供」"
+
+    # 1d 反向三（知微第三次复核）：省略标量必须能区分于显式 None
+    #   ⚠ 这一条要同时核【运行时签名】和【源码文本】：
+    #     · inspect.signature 读的是已加载的函数对象 ——
+    #       若有人只在磁盘上改了默认值而不重载，运行时仍是对的
+    #     · 源码文本能抓到"文件里已经改坏了"这件事
+    #   ⇒ 两者都核，才不会被"改文件不改对象"绕过（变异 M-38 曾漏网）。
+    import inspect
+    sig = inspect.signature(LB.judge_impact)
+    default_excluded = sig.parameters["excluded"].default
+    assert default_excluded is not None, \
+        "1d violated: excluded 的默认值是 None —— " \
+        "那样无法区分「省略」与「显式传 None」"
+    assert default_excluded is LB._UNSET, \
+        "1d violated: excluded 的默认值不是 _UNSET 哨兵，实测 %r" \
+        % (default_excluded,)
+
+    _lb_src_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "lbjudge.py")
+    with io.open(_lb_src_path, encoding="utf-8") as _fh:
+        _lb_src = _fh.read()
+    assert "excluded: Any = _UNSET," in _lb_src, \
+        "1d violated: lbjudge.py 源码里 judge_impact 的 excluded 默认值" \
+        "不是 _UNSET 哨兵 —— 磁盘文件已经被改坏了"
 
     # ---- 1e（知微第二次复核 B）：措辞必须用【实际标量】----
     for scalar, expect in ((True, "excluded=True"),
@@ -1323,6 +1361,105 @@ def t18():
         caught2 = "未登记" in str(exc)
     assert caught2, \
         "1g violated: 未登记 reason 未被拒绝，会被写成正式理由"
+
+    # ================================================================
+    # 知微 2026-11-29 第三次复核：整份结果【内部】必须自洽
+    #   ⚠ 前两轮我只校验了「标量 vs 整份结果」，
+    #     没校验整份结果【自己内部】是否矛盾。
+    # ================================================================
+    e_base = LB.evaluate_excluded(False, ["drift", "order"], ["order"], True)
+    e_ok = LB.evaluate_excluded(False, ["a"], ["a"], True)
+
+    # ---- 1h：EXCLUDED 翻转成 True，但 remaining 非空 ⇒ 自相矛盾 ----
+    caught3 = False
+    try:
+        LB.judge_impact(obs, True,
+                        excluded_result=dict(e_base, EXCLUDED=True), **sc)
+    except ValueError as exc:
+        caught3 = ("自相矛盾" in str(exc)) or ("E-24-2" in str(exc))
+    assert caught3, \
+        "1h violated: EXCLUDED=True + remaining=['drift'] 未被拒绝 —— " \
+        "上一版会签出「已建立」但理由是「尚有 1 条未排除」"
+
+    # ---- 1i：肯定结果 + excluded_undetermined=True ⇒ 三者不一致 ----
+    caught4 = False
+    try:
+        LB.judge_impact(obs, True,
+                        excluded_result=dict(e_ok, excluded_undetermined=True),
+                        **sc)
+    except ValueError as exc:
+        caught4 = "E-24-2" in str(exc)
+    assert caught4, \
+        "1i violated: 肯定结果 + undetermined=True 的矛盾被静默抹掉"
+
+    # ---- 1j：删掉 reason ⇒ 不得补写默认肯定理由 ----
+    #   ⚠ 两个层次都要验：
+    #     ① 入口校验（_validate_excluded_result）会先拦「缺必需字段」
+    #     ② 即使绕过①，_reason_from 也不得退回默认值
+    #   ⇒ 只验①的话，把 _reason_from 改坏也测不出来（变异 M-36 漏网过）。
+    caught5 = False
+    try:
+        LB.judge_impact(obs, True,
+                        excluded_result={k: v for k, v in e_ok.items()
+                                         if k != "reason"}, **sc)
+    except ValueError as exc:
+        caught5 = ("缺" in str(exc)) or ("必需字段" in str(exc))
+    assert caught5, \
+        "1j violated: 缺 reason 被默认值补写（上一版补成 ALTERNATIVES_ALL_EXCLUDED）"
+
+    # 1j 第二层：直接打 _reason_from，绕开入口校验
+    caught5b = False
+    try:
+        LB._reason_from({"EXCLUDED": True}, "ALTERNATIVES_ALL_EXCLUDED")
+    except ValueError as exc:
+        caught5b = "缺 reason" in str(exc) or "不得以默认值" in str(exc)
+    assert caught5b, \
+        "1j violated: _reason_from 在缺 reason 时退回了默认值 —— " \
+        "即使入口校验被绕过，也不得凭空补写肯定理由"
+
+    # 1j 第三层：完全无结果时才允许用默认值（这是唯一合法路径）
+    assert LB._reason_from(None, "ALTERNATIVES_ALL_EXCLUDED") == \
+        "ALTERNATIVES_ALL_EXCLUDED", \
+        "1j violated: 无整份结果时应允许使用默认 reason"
+
+    # ---- 1k：整数冒充布尔 —— 两条路径都必须拒绝 ----
+    #   ⚠ 知微第三次复核特别指出这一条：
+    #     `1 in (True, False, None)` 为 True（因为 1 == True），
+    #     所以成员检查放过整数 1。必须先 isinstance/is。
+    caught6 = False
+    try:
+        LB.judge_impact(obs, 1, **sc)   # 纯标量路径
+    except (ValueError, TypeError) as exc:
+        caught6 = "必须是 True/False/None" in str(exc)
+    assert caught6, \
+        "1k violated: 纯标量 excluded=1 未被拒绝 —— 上一版把它报成了 False"
+
+    caught7 = False
+    try:
+        LB.judge_impact(obs, 1,
+                        excluded_result=dict(e_ok, EXCLUDED=1), **sc)
+    except (ValueError, TypeError) as exc:
+        caught7 = "必须是 True/False/None" in str(exc)
+    assert caught7, \
+        "1k violated: 整份结果里 EXCLUDED=1 未被拒绝（成员检查因 1==True 放过）"
+
+    # 1k 反向：True / False / None 三条正对照必须仍然通过
+    for scalar, exp_exc, exp_b4 in ((True, True, "ESTABLISHED"),
+                                    (False, False, "INDETERMINATE"),
+                                    (None, None, "INDETERMINATE")):
+        dd = LB.judge_impact(obs, scalar, **sc)
+        assert dd["EXCLUDED"] is exp_exc, \
+            "1k violated: 标量 %r 应得 EXCLUDED=%r，实测 %r" \
+            % (scalar, exp_exc, dd["EXCLUDED"])
+        assert dd["B4"] == exp_b4, \
+            "1k violated: 标量 %r 应得 B4=%r，实测 %r" \
+            % (scalar, exp_b4, dd["B4"])
+
+    # 1k 反向二：生产者真实产出的三条也必须通过
+    for maker in (LB.evaluate_excluded(False, ["a"], ["a"], True),
+                  LB.evaluate_excluded(False, ["a", "b"], ["a"], True),
+                  LB.evaluate_excluded(False, [], [], True)):
+        LB.judge_impact(obs, excluded_result=maker, **sc)   # 不抛即通过
 
     # ---- 3b：布尔字段必须严格 ----
     for bad in ("false", "true", 1, 0, None, [], {}):

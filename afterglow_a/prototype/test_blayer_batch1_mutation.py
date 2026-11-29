@@ -824,6 +824,62 @@ def main():
     mutate("M-34", "True 路径不产出夹具来源提示（反例 B2）", patch_t18g,
            lambda: setattr(LB, "_wording_from", orig_wording_from), "t18")
 
+    # ================================================================
+    # 知微 2026-11-29 第三次复核（T-18 1h/1i/1j/1k）
+    # ================================================================
+
+    # ---------------- M-35：取消整份结果内部一致性校验
+    orig_validate = LB._validate_excluded_result
+
+    def patch_t18h():
+        LB._validate_excluded_result = lambda e: None
+    mutate("M-35", "取消整份结果内部一致性校验（反例1/2）", patch_t18h,
+           lambda: setattr(LB, "_validate_excluded_result", orig_validate),
+           "t18")
+
+    # ---------------- M-36：缺 reason 时退回默认值（反例3）
+    _orig_reason_from2 = LB._reason_from
+
+    def patch_t18i():
+        def bad(excluded_result, default):
+            if excluded_result is not None and \
+                    excluded_result.get("reason") is None:
+                return default          # 错误：凭空补写
+            return _orig_reason_from2(excluded_result, default)
+        LB._reason_from = bad
+    mutate("M-36", "缺 reason 时退回默认值（反例3）", patch_t18i,
+           lambda: setattr(LB, "_reason_from", _orig_reason_from2), "t18")
+
+    # ---------------- M-37：三态判定退回成员检查（整数冒充）
+    orig_valid = LB._valid_tristate
+
+    def patch_t18j():
+        LB._valid_tristate = lambda v: v in (True, False, None)
+    mutate("M-37", "三态判定退回成员检查（1 == True 会放过整数）", patch_t18j,
+           lambda: setattr(LB, "_valid_tristate", orig_valid), "t18")
+
+    # ---------------- M-38：标量默认值退回 None（分不清省略与显式 None）
+    t_path3 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "lbjudge.py")
+
+    def patch_t18k():
+        with io.open(t_path3, encoding="utf-8") as fh:
+            src = fh.read()
+        old = "                 excluded: Any = _UNSET,"
+        new = "                 excluded: Any = None,"
+        with io.open(t_path3, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(src.replace(old, new, 1))
+
+    def unpatch_t18k():
+        with io.open(t_path3, encoding="utf-8") as fh:
+            src = fh.read()
+        old = "                 excluded: Any = None,"
+        new = "                 excluded: Any = _UNSET,"
+        with io.open(t_path3, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(src.replace(old, new, 1))
+    mutate("M-38", "标量默认值退回 None（分不清省略与显式 None）", patch_t18k,
+           unpatch_t18k, "t18")
+
     # ---------------- 汇总
     total = len(OUT)
     ok = sum(1 for r in OUT if r[3])

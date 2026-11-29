@@ -173,8 +173,17 @@ def _check_delta_contract(delta: Any, readout_valid: bool) -> None:
 
 # ============================================================ B3 / B4（§4.2 表）
 
+#: 「未提供标量」的哨兵 —— 区分「省略」与「显式传 None」
+#:
+#: ⚠ 知微 2026-11-29 第三次复核：
+#:   「建议区分『没有提供标量』和『提供了未知』。
+#:     当前 excluded 是必填参数。完全省略并只传 excluded_result=e，实测为 TypeError；
+#:     显式传 None 配一份肯定结果，则返回 ESTABLISHED。」
+#:   ⇒ 用哨兵作默认值：省略 ⇒ 跳过比较；显式三态 ⇒ 一律核对。
+_UNSET: Any = object()
+
 def judge_impact(b3_obs: Dict[str, Any],
-                 excluded: Optional[bool],
+                 excluded: Any = _UNSET,
                  run: Optional[str] = None,
                  fixture: Optional[str] = None,
                  readout: Optional[str] = None,
@@ -300,33 +309,146 @@ def judge_impact(b3_obs: Dict[str, Any],
     return out
 
 
-def _resolve_excluded(excluded: Optional[bool],
+
+
+def _valid_tristate(v: Any) -> bool:
+    """严格三态判定：只接受 True / False / None（拒绝 1 / 0 / 字符串）。
+
+    ⚠ 知微第三次复核：`1 in (True, False, None)` 为 True，
+      因为 1 == True。整数 1 会冒充布尔通过成员检查。
+      ⇒ 必须先 isinstance(v, bool) 或 v is None。
+    """
+    return (v is True) or (v is False) or (v is None)
+
+
+#: 生产者 evaluate_excluded 产出的字段组合（知微第三次复核的收口条件）
+#: 有整份结果时，按此检查必需字段、严格三态、理由与剩余项的内部一致性。
+_E24_REQUIRED = ("EXCLUDED", "INDETERMINATE", "excluded_undetermined",
+                 "remaining", "reason")
+
+
+def _validate_excluded_result(e: Dict[str, Any]) -> None:
+    """知微 2026-11-29 第三次复核：整份结果必须在【消费前】自洽。
+
+    ⚠ 上一版只校验了「标量 vs 整份结果的 EXCLUDED」，
+      没有校验【整份结果内部】是否自洽。
+      ⇒ 于是只改 EXCLUDED 一个字段，就能签出
+        「ESTABLISHED + reason=ALTERNATIVES_NOT_ALL_EXCLUDED + remaining=['drift']」，
+        也就是「已建立」配「尚有 1 条未排除」—— 自相矛盾。
+
+    收口条件（按知微建议）：
+      · 必需字段齐全
+      · EXCLUDED / INDETERMINATE / excluded_undetermined 严格三态/bool
+      · E-24-2 三者同时：EXCLUDED is None ⇔ INDETERMINATE ⇔ excluded_undetermined
+      · reason 必须在 ALLOWED_REASONS 里
+      · ⚠ 肯定结果只能配「全部排除」的理由 + 空剩余清单
+      · 剩余项必须与理由一致（NOT_ALL_EXCLUDED ⇔ 非空 remaining）
+      · 缺字段或相互矛盾 ⇒ ValueError，不以默认肯定理由修补
+    """
+    missing = [k for k in _E24_REQUIRED if k not in e]
+    if missing:
+        raise ValueError(
+            "excluded_result 缺必需字段 %r（实测 keys=%r）。"
+            "缺字段不得以默认值修补 —— 那会凭空造出一个肯定结论。"
+            % (missing, sorted(e)))
+
+    exc = e["EXCLUDED"]
+    ind = e["INDETERMINATE"]
+    und = e["excluded_undetermined"]
+    remaining = e["remaining"]
+    reason = e["reason"]
+
+    # ① 严格三态（拒绝 1 / 0 / 字符串冒充）
+    if not _valid_tristate(exc):
+        raise ValueError(
+            "excluded_result['EXCLUDED'] 必须是 True/False/None，实测 %r"
+            "（type=%s）。整数 1 不等于 True 这件事必须显式拦住。"
+            % (exc, type(exc).__name__))
+    for name, val in (("INDETERMINATE", ind),
+                      ("excluded_undetermined", und)):
+        if not isinstance(val, bool):
+            raise ValueError(
+                "excluded_result[%r] 必须是 bool，实测 %r（type=%s）"
+                % (name, val, type(val).__name__))
+
+    if not isinstance(remaining, list):
+        raise ValueError(
+            "excluded_result['remaining'] 必须是 list，实测 %r"
+            % (type(remaining).__name__,))
+
+    if reason not in ALLOWED_REASONS:
+        raise ValueError(
+            "未登记的 reason：%r。已登记的有 %r。"
+            % (reason, sorted(ALLOWED_REASONS)))
+
+    # ② E-24-2 三者同时（不得两两成立而第三项不成立）
+    is_none = (exc is None)
+    if is_none != ind:
+        raise ValueError(
+            "E-24-2 violated：EXCLUDED is None=%r 但 INDETERMINATE=%r"
+            % (is_none, ind))
+    if is_none != und:
+        raise ValueError(
+            "E-24-2 violated：EXCLUDED is None=%r 但 "
+            "excluded_undetermined=%r" % (is_none, und))
+
+    # ③ 理由与结果必须一致（这是本轮新增的核心一致性）
+    if exc is True:
+        # 肯定结果只能配「全部排除」+ 空清单
+        if reason != "ALTERNATIVES_ALL_EXCLUDED":
+            raise ValueError(
+                "自相矛盾：EXCLUDED=True 却配 reason=%r。"
+                "肯定结果只能配 ALTERNATIVES_ALL_EXCLUDED —— "
+                "否则会签出「已建立」但理由是「尚有未排除项」。" % (reason,))
+        if remaining:
+            raise ValueError(
+                "自相矛盾：EXCLUDED=True 却 remaining=%r。"
+                "肯定结果必须配空剩余清单。" % (remaining,))
+    elif exc is False:
+        # 否定结果的两个可能理由，各自与剩余项一致
+        if reason == "ALTERNATIVES_ALL_EXCLUDED":
+            raise ValueError(
+                "自相矛盾：EXCLUDED=False 却配 reason=ALTERNATIVES_ALL_EXCLUDED")
+        if reason == "ALTERNATIVES_NOT_ALL_EXCLUDED" and not remaining:
+            raise ValueError(
+                "自相矛盾：reason=ALTERNATIVES_NOT_ALL_EXCLUDED 却 remaining=[]。"
+                "「有未排除项」必须给出是哪几项。")
+    else:  # exc is None
+        if reason != "NO_ALTERNATIVES_REGISTERED":
+            raise ValueError(
+                "E-18 一致性：EXCLUDED is None 时 reason 应为 "
+                "NO_ALTERNATIVES_REGISTERED，实测 %r" % (reason,))
+
+
+def _resolve_excluded(excluded: Any,
                       excluded_result: Optional[Dict[str, Any]]
                       ) -> Optional[bool]:
-    """知微第二次复核 A/B：整份结果优先，标量只做兼容入口且必须一致。
+    """知微第二/三次复核：整份结果优先，标量只做兼容入口且必须一致。
 
     规则：
-      ① 有 excluded_result ⇒ 以 excluded_result["EXCLUDED"] 为唯一依据
-      ② 同时给了标量 ⇒ 校验两者【严格相等】（is 语义，区分 True/False/None）
-      ③ 不一致 ⇒ 抛 ValueError（输入错误，不是判定结果）
-      ④ 只给标量 ⇒ 用它，但后续只陈述它本身，不编造剩余项
+      ① 有 excluded_result ⇒ 先做【内部自洽校验】，再以它为唯一依据
+      ② 标量【显式给出】（含显式 None）⇒ 校验两者严格相等（is 语义）
+         标量【省略】（_UNSET）⇒ 跳过比较
+      ③ 不一致 / 不自洽 ⇒ 抛 ValueError（输入错误，不是判定结果）
     """
     if excluded_result is None:
+        # 无整份结果：标量必须是严格三态（拒绝 1 / 0 / 字符串）
+        if excluded is _UNSET:
+            raise TypeError(
+                "必须提供 excluded 或 excluded_result 之一")
+        if not _valid_tristate(excluded):
+            raise ValueError(
+                "excluded 必须是 True/False/None，实测 %r（type=%s）。"
+                "整数 1 不等于 True 这件事必须显式拦住 —— "
+                "上一版把 1 报成了 False。" % (excluded, type(excluded).__name__))
         return excluded
 
-    # 整份结果必须带 EXCLUDED，且三态合法
-    if "EXCLUDED" not in excluded_result:
-        raise ValueError(
-            "excluded_result 缺 EXCLUDED 字段（实测 keys=%r）"
-            % (sorted(excluded_result),))
+    # —— 有整份结果 ——
+    _validate_excluded_result(excluded_result)
     from_result = excluded_result["EXCLUDED"]
-    if from_result not in (True, False, None):
-        raise ValueError(
-            "excluded_result['EXCLUDED'] 必须 ∈ {True, False, None}，实测 %r"
-            % (from_result,))
 
-    # 同时给了标量 ⇒ 必须严格一致
-    if excluded is not None or _explicitly_none(excluded, excluded_result):
+    # 标量显式给出（含显式 None）⇒ 必须严格相等
+    if excluded is not _UNSET:
         if excluded is not from_result:
             raise ValueError(
                 "输入冲突：标量 excluded=%r 与 excluded_result['EXCLUDED']=%r "
@@ -335,16 +457,6 @@ def _resolve_excluded(excluded: Optional[bool],
                 % (excluded, from_result))
 
     return from_result
-
-
-def _explicitly_none(excluded: Any, excluded_result: Dict[str, Any]) -> bool:
-    """标量是否被【显式】传成了 None（用于区分「没传」与「传了 None」）。
-
-    ⚠ Python 无法区分默认值与显式 None。
-      ⇒ 这里采取保守口径：只要给了 excluded_result，
-        就以整份结果为准，不因标量是 None 而报冲突。
-    """
-    return False
 
 
 def _require_bool(value: Any, field: str) -> bool:
@@ -383,15 +495,21 @@ def _reason_from(excluded_result: Optional[Dict[str, Any]],
       ⇒ 有结果时，其 reason 必须在 ALLOWED_REASONS 里；
         否则抛 ValueError（上游给的字典不可信）。
     """
-    if excluded_result and excluded_result.get("reason") is not None:
-        r = excluded_result["reason"]
-        if r not in ALLOWED_REASONS:
-            raise ValueError(
-                "未登记的 reason：%r。已登记的有 %r。"
-                "直接传入的字典不经过 evaluate_excluded 的自检，"
-                "必须在此区分。" % (r, sorted(ALLOWED_REASONS)))
-        return r
-    return default
+    if excluded_result is None:
+        return default
+
+    r = excluded_result.get("reason")
+    if r is None:
+        # 知微第三次复核：删去 reason 后不得补写肯定理由
+        raise ValueError(
+            "excluded_result 缺 reason。不得以默认值 %r 修补 —— "
+            "那会凭空造出一个肯定理由。" % (default,))
+    if r not in ALLOWED_REASONS:
+        raise ValueError(
+            "未登记的 reason：%r。已登记的有 %r。"
+            "直接传入的字典不经过 evaluate_excluded 的自检，必须在此区分。"
+            % (r, sorted(ALLOWED_REASONS)))
+    return r
 
 
 def _wording_from(excluded_result: Optional[Dict[str, Any]],
