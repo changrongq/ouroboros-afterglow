@@ -773,6 +773,57 @@ def main():
     mutate("M-30", "opener 登记退化：正文只有关键词", patch_t17g,
            lambda: setattr(BJ, "NOT_CHECKED", list(orig_bj_nc2)), "t17")
 
+    # ================================================================
+    # 知微 2026-11-29 第二次复核四条（T-18 1d/1e/1f/1g）
+    # ================================================================
+
+    # ---------------- M-31：标量优先于整份结果（反例 A 复现）
+    orig_resolve = LB._resolve_excluded
+
+    def patch_t18d():
+        LB._resolve_excluded = lambda excluded, excluded_result: excluded
+    mutate("M-31", "标量优先于整份结果（反例 A：冲突不报错）", patch_t18d,
+           lambda: setattr(LB, "_resolve_excluded", orig_resolve), "t18")
+
+    # ---------------- M-32：措辞退回「excluded=None」（反例 B 复现）
+    orig_wording_from = LB._wording_from
+
+    def patch_t18e():
+        def bad(excluded_result, reason, excluded_value):
+            if excluded_result is None:
+                return {"wording": "该夹具提供了 excluded=None；…",
+                        "unexcluded_count": None}
+            return orig_wording_from(excluded_result, reason, excluded_value)
+        LB._wording_from = bad
+    mutate("M-32", "措辞退回 excluded=None（反例 B）", patch_t18e,
+           lambda: setattr(LB, "_wording_from", orig_wording_from), "t18")
+
+    # ---------------- M-33：未登记 reason 不再被拒绝（反例 C）
+    orig_allowed = LB.ALLOWED_REASONS
+
+    def patch_t18f():
+        LB.ALLOWED_REASONS = frozenset({"ALTERNATIVES_ALL_EXCLUDED",
+                                        "ALTERNATIVES_NOT_ALL_EXCLUDED",
+                                        "POSITIVE_CONTROL_FAILED",
+                                        "NEGATIVE_CONTROL_REPRODUCED_DRIFT",
+                                        "NO_ALTERNATIVES_REGISTERED",
+                                        "PATHWAY_NOT_CONTROLLED",
+                                        "UNREGISTERED_EXAMPLE"})
+    mutate("M-33", "把未登记 reason 加进白名单（反例 C）", patch_t18f,
+           lambda: setattr(LB, "ALLOWED_REASONS", orig_allowed), "t18")
+
+    # ---------------- M-34：True 路径不再产出 wording（反例 B2）
+    #   注：通过让 _wording_from 对 True 返回空 dict 来复现
+    def patch_t18g():
+        def bad(excluded_result, reason, excluded_value):
+            out = orig_wording_from(excluded_result, reason, excluded_value)
+            if excluded_value is True:
+                out.pop("wording", None)
+            return out
+        LB._wording_from = bad
+    mutate("M-34", "True 路径不产出夹具来源提示（反例 B2）", patch_t18g,
+           lambda: setattr(LB, "_wording_from", orig_wording_from), "t18")
+
     # ---------------- 汇总
     total = len(OUT)
     ok = sum(1 for r in OUT if r[3])

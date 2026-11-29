@@ -1272,6 +1272,58 @@ def t18():
     assert "0" not in d3["wording"], \
         "1c violated: 无排除结果时措辞不得出现数字 0：%r" % (d3["wording"],)
 
+    # ---- 1d（知微第二次复核 A）：标量与整份结果冲突必须报输入错误 ----
+    e_conf = LB.evaluate_excluded(False, ["drift", "order"], ["order"], True)
+    assert e_conf["EXCLUDED"] is False
+    caught = False
+    try:
+        LB.judge_impact(obs, True, excluded_result=e_conf, **sc)
+    except ValueError as exc:
+        caught = "输入冲突" in str(exc)
+    assert caught, \
+        "1d violated: 标量 True 与整份结果 False 冲突时未报输入错误 —— " \
+        "上一版会按标量签出 ESTABLISHED"
+
+    # 1d 反向：标量 None 与结果一致时不得误报（None 作为「未传」的兼容入口）
+    d_ok = LB.judge_impact(obs, None, excluded_result=e_conf, **sc)
+    assert d_ok["B4"] == "INDETERMINATE", \
+        "1d violated: 只给整份结果时应以它为唯一依据"
+
+    # ---- 1e（知微第二次复核 B）：措辞必须用【实际标量】----
+    for scalar, expect in ((True, "excluded=True"),
+                           (False, "excluded=False"),
+                           (None, "excluded=None")):
+        dr = LB.judge_impact(obs, scalar, **sc)
+        assert expect in dr["wording"], \
+            "1e violated: 只传 %r 时措辞应含 %r，实测 %r" \
+            % (scalar, expect, dr["wording"])
+        # 不得把实参 None 当成「未传」而写成别的值
+        for wrong in ("excluded=True", "excluded=False", "excluded=None"):
+            if wrong != expect:
+                assert wrong not in dr["wording"], \
+                    "1e violated: 传 %r 时措辞出现了 %r：%r" \
+                    % (scalar, wrong, dr["wording"])
+
+    # ---- 1f（知微第二次复核 B2）：只传 True 也要有夹具来源提示 ----
+    d_t = LB.judge_impact(obs, True, **sc)
+    assert "wording" in d_t, \
+        "1f violated: 只传 True 时缺夹具来源提示（上一版该路径无 wording）"
+    assert "调用方" in d_t["wording"] or "该夹具" in d_t["wording"], \
+        "1f violated: True 路径的措辞未说明来源：%r" % (d_t["wording"],)
+    assert d_t["unexcluded_count"] is None, \
+        "1f violated: 只传 True 时不得报计数"
+
+    # ---- 1g（知微第二次复核 C）：未登记 reason 必须被拒绝 ----
+    e_bad = dict(LB.evaluate_excluded(False, ["drift"], [], True))
+    e_bad["reason"] = "UNREGISTERED_EXAMPLE"
+    caught2 = False
+    try:
+        LB.judge_impact(obs, e_bad["EXCLUDED"], excluded_result=e_bad, **sc)
+    except ValueError as exc:
+        caught2 = "未登记" in str(exc)
+    assert caught2, \
+        "1g violated: 未登记 reason 未被拒绝，会被写成正式理由"
+
     # ---- 3b：布尔字段必须严格 ----
     for bad in ("false", "true", 1, 0, None, [], {}):
         caught = False

@@ -208,7 +208,19 @@ def judge_impact(b3_obs: Dict[str, Any],
         第 3 步  记 B3-OBS 的 delta
         第 4 步  判 B3-CLAIM / B4（按 §4.2 表）
     """
-    # ⚠ 知微复核问题 3b：布尔字段必须【严格是布尔】。
+    # ⚠ 知微 2026-11-29 第二次复核（两处新反例，均已复现）：
+    #   A. 标量 True 与整份结果 False 冲突时，仍按标量签出 ESTABLISHED。
+    #   B. 只传 False 时，字段 EXCLUDED=False 而文字写成「excluded=None」。
+    #   C. 未登记 reason（如 UNREGISTERED_EXAMPLE）被原样写成正式理由。
+    # ⇒ 修法（知微三条建议）：
+    #   ① 有整份结果时，【以它为唯一依据】；标量只做兼容入口，
+    #      消费前校验它与整份结果的三态【严格一致】，冲突就报输入错误。
+    #   ② 措辞用【实际标量】生成，分 True / False / None 三路；
+    #      无清单时只报告所给三态与证据范围。
+    #   ③ reason 必须是【已登记】的；未登记 ⇒ 拒绝。
+    excluded = _resolve_excluded(excluded, excluded_result)
+
+    # ⚠ 知微复核 3b：布尔字段必须【严格是布尔】。
     #   上一版 `bool(b3_obs.get("delivered"))` 会把字符串 "false" 转成 True，
     #   超出 v0.5 的布尔 schema 却静默改写观测。
     delivered = _require_bool(b3_obs.get("delivered"), "delivered")
@@ -258,15 +270,18 @@ def judge_impact(b3_obs: Dict[str, Any],
                "excluded_undetermined": True,
                "reason": reason,
                "unexcluded": True}
-        out.update(_wording_from(excluded_result, reason))
+        out.update(_wording_from(excluded_result, reason, None))
         return out
     if excluded is True:
         reason = _reason_from(excluded_result, "ALTERNATIVES_ALL_EXCLUDED")
-        return {"B3-OBS": obs, "B3-CLAIM": "SUPPORTED",
-                "B4": "ESTABLISHED", "scope": scope,
-                "EXCLUDED": True,
-                "excluded_undetermined": False,
-                "reason": reason}
+        out = {"B3-OBS": obs, "B3-CLAIM": "SUPPORTED",
+               "B4": "ESTABLISHED", "scope": scope,
+               "EXCLUDED": True,
+               "excluded_undetermined": False,
+               "reason": reason}
+        # 知微第二次复核 B2：只传 True 时也要有夹具来源提示
+        out.update(_wording_from(excluded_result, reason, True))
+        return out
 
     # delta != 0 且 EXCLUDED = FALSE ⇒ SUPPORTED / INDETERMINATE（列未排除项）
     # ⚠ 知微复核 1a/1b：理由与计数必须来自同一份排除结果。
@@ -281,8 +296,55 @@ def judge_impact(b3_obs: Dict[str, Any],
            "excluded_undetermined": False,
            "reason": reason,
            "unexcluded": True}
-    out.update(_wording_from(excluded_result, reason))
+    out.update(_wording_from(excluded_result, reason, False))
     return out
+
+
+def _resolve_excluded(excluded: Optional[bool],
+                      excluded_result: Optional[Dict[str, Any]]
+                      ) -> Optional[bool]:
+    """知微第二次复核 A/B：整份结果优先，标量只做兼容入口且必须一致。
+
+    规则：
+      ① 有 excluded_result ⇒ 以 excluded_result["EXCLUDED"] 为唯一依据
+      ② 同时给了标量 ⇒ 校验两者【严格相等】（is 语义，区分 True/False/None）
+      ③ 不一致 ⇒ 抛 ValueError（输入错误，不是判定结果）
+      ④ 只给标量 ⇒ 用它，但后续只陈述它本身，不编造剩余项
+    """
+    if excluded_result is None:
+        return excluded
+
+    # 整份结果必须带 EXCLUDED，且三态合法
+    if "EXCLUDED" not in excluded_result:
+        raise ValueError(
+            "excluded_result 缺 EXCLUDED 字段（实测 keys=%r）"
+            % (sorted(excluded_result),))
+    from_result = excluded_result["EXCLUDED"]
+    if from_result not in (True, False, None):
+        raise ValueError(
+            "excluded_result['EXCLUDED'] 必须 ∈ {True, False, None}，实测 %r"
+            % (from_result,))
+
+    # 同时给了标量 ⇒ 必须严格一致
+    if excluded is not None or _explicitly_none(excluded, excluded_result):
+        if excluded is not from_result:
+            raise ValueError(
+                "输入冲突：标量 excluded=%r 与 excluded_result['EXCLUDED']=%r "
+                "不一致。有整份结果时以整份结果为唯一依据；"
+                "若同时传标量，两者必须严格相等（不得用布尔化比较）。"
+                % (excluded, from_result))
+
+    return from_result
+
+
+def _explicitly_none(excluded: Any, excluded_result: Dict[str, Any]) -> bool:
+    """标量是否被【显式】传成了 None（用于区分「没传」与「传了 None」）。
+
+    ⚠ Python 无法区分默认值与显式 None。
+      ⇒ 这里采取保守口径：只要给了 excluded_result，
+        就以整份结果为准，不因标量是 None 而报冲突。
+    """
+    return False
 
 
 def _require_bool(value: Any, field: str) -> bool:
@@ -302,28 +364,44 @@ def _require_bool(value: Any, field: str) -> bool:
     return value
 
 
+#: 所有【允许出现】的 reason 值（含 evaluate_excluded 与判不出原因集）
+ALLOWED_REASONS = frozenset({
+    "ALTERNATIVES_ALL_EXCLUDED",
+    "ALTERNATIVES_NOT_ALL_EXCLUDED",
+    "POSITIVE_CONTROL_FAILED",
+    "NEGATIVE_CONTROL_REPRODUCED_DRIFT",
+    "NO_ALTERNATIVES_REGISTERED",
+    "PATHWAY_NOT_CONTROLLED",
+})
+
+
 def _reason_from(excluded_result: Optional[Dict[str, Any]],
                  default: str) -> str:
     """从【同一份】排除结果取 reason；没有结果时用默认值。
 
-    ⚠ 有结果就必须用结果里的 reason —— 不得在 judge_impact 里重编。
+    ⚠ 知微第二次复核 C：未登记 reason 不得被原样写成正式理由。
+      ⇒ 有结果时，其 reason 必须在 ALLOWED_REASONS 里；
+        否则抛 ValueError（上游给的字典不可信）。
     """
-    if excluded_result and excluded_result.get("reason"):
-        return excluded_result["reason"]
+    if excluded_result and excluded_result.get("reason") is not None:
+        r = excluded_result["reason"]
+        if r not in ALLOWED_REASONS:
+            raise ValueError(
+                "未登记的 reason：%r。已登记的有 %r。"
+                "直接传入的字典不经过 evaluate_excluded 的自检，"
+                "必须在此区分。" % (r, sorted(ALLOWED_REASONS)))
+        return r
     return default
 
 
 def _wording_from(excluded_result: Optional[Dict[str, Any]],
-                  reason: str) -> Dict[str, Any]:
-    """措辞与计数必须来自同一份排除结果（知微复核问题 1）。
+                  reason: str,
+                  excluded_value: Optional[bool]) -> Dict[str, Any]:
+    """措辞与计数必须来自同一份排除结果（知微复核 1 + 第二次复核 B）。
 
-    ⚠ 三种情形：
-      ① 有 excluded_result 且含 remaining → 用它的长度
-      ② 有 excluded_result 但无 remaining → 只说「该夹具提供了这个值」
-      ③ 无 excluded_result（只给布尔）→ 不输出剩余项相关措辞/计数
-
-    ⇒ 绝不用默认 n=0 编造一个「尚有 0 条未排除」——
-      那是与夹具事实相反的陈述。
+    ⚠ 知微第二次复核 B：上一版无 excluded_result 时写成
+      「该夹具提供了 excluded=None」—— 把【实参 None】当成了【传入值】。
+      ⇒ 现改为用【实际标量 excluded_value】生成，分 True/False/None 三路。
     """
     out: Dict[str, Any] = {}
 
@@ -339,15 +417,23 @@ def _wording_from(excluded_result: Optional[Dict[str, Any]],
         elif reason in UNDETERMINED_WORDING:
             out["wording"] = wording_for(reason)
         else:
-            # 上游给了别的理由（如 NEGATIVE_CONTROL_REPRODUCED_DRIFT）
-            # ⇒ 原样保留理由，措辞不借用「未排除」句式
             out["wording"] = _generic_wording(reason)
-    else:
-        # 只给了布尔：不得陈述剩余项数量
-        out["wording"] = ("该夹具提供了 excluded=%r；本层未收到替代解释清单，"
-                          "不陈述剩余项数量" % (excluded_result,))
-        out["unexcluded_count"] = None
+        return out
 
+    # —— 无清单：只报告【所给三态】与证据范围，不编造计数 ——
+    out["unexcluded_count"] = None
+    if excluded_value is True:
+        out["wording"] = ("该夹具提供了 excluded=True（来源由调用方给出）；"
+                          "本层未收到替代解释清单，"
+                          "因此不能证明真实世界的替代解释已被排除")
+    elif excluded_value is False:
+        out["wording"] = ("该夹具提供了 excluded=False（来源由调用方给出）；"
+                          "本层未收到替代解释清单，"
+                          "不陈述剩余项数量")
+    else:  # None
+        out["wording"] = ("该夹具提供了 excluded=None（来源由调用方给出）；"
+                          "本层未收到替代解释清单，"
+                          "不陈述剩余项数量")
     return out
 
 

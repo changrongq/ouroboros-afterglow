@@ -280,6 +280,14 @@ NOT_CHECKED: List[Tuple[str, str]] = [
      "这适用于合成测试假设，但【不等于实际打开过引用】——"
      "A3=PASS 不得用作「真实来源可访问」的证据。"
      "未来若授权非合成准入，必须重新规定 opener 的验证契约。"),
+    ("A3 超时映射（v0.6 欠账，语义已定）",
+     "Mion 2026-11-29 8239d10 定 A3-VERIFY-1..4："
+     "OPENED⇒PASS / DEF_NOT_FOUND⇒FAIL / INCONCLUSIVE⇒UNKNOWN；"
+     "无 opener ⇒ UNKNOWN（不是 PASS）；opener_kind∈{REAL,STUB,NONE} 必须随 A3 返回。"
+     "⚠ 当前实现【尚未】落地：opener 抛 TimeoutError 时本层返回 FAIL，"
+     "而「此次未取得结果」不等于「确定打不开」——"
+     "该情形按 v0.5 文本应为 UNKNOWN。"
+     "⇒ 交接时须并列写：当前实现返回 FAIL；本次访问结果未确定；异常映射待 v0.6。"),
 ]
 
 
