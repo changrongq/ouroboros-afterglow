@@ -606,6 +606,30 @@ def main():
     mutate("M-20b", "代码改了 WITHDRAWN 但登记表未重新生成", patch_t20b,
            lambda: setattr(LB, "WITHDRAWN", list(orig_withdrawn)), "t15")
 
+    # ---------------- M-21：check_withdrawn_committed 不真的比 HEAD
+    #   ⚠ 这是 Mion 2308fd4 §二 那条的【自失效】验证：
+    #     若它只返回 ok=True 而不比较，T-16 的 ② 必须抓住它。
+    import regenerate_withdrawn as RW
+    orig_committed = RW.check_withdrawn_committed
+
+    def patch_t21():
+        RW.check_withdrawn_committed = lambda repo_root=None: {
+            "ok": True, "reason": "",
+            "head_names": [n for n, _w, _c in LB.WITHDRAWN],
+            "code_names": [n for n, _w, _c in LB.WITHDRAWN],
+            "missing_in_head": [], "extra_in_head": []}
+    mutate("M-21", "「已提交」检查恒返回 ok（不真比 HEAD）", patch_t21,
+           lambda: setattr(RW, "check_withdrawn_committed", orig_committed),
+           "t16")
+
+    # ---------------- M-21b：head_block 取不到（模拟没有 git / 无 HEAD）
+    orig_head_block = RW.head_block
+
+    def patch_t21b():
+        RW.head_block = lambda repo_root=None: None
+    mutate("M-21b", "取不到 HEAD 版登记表", patch_t21b,
+           lambda: setattr(RW, "head_block", orig_head_block), "t16")
+
     # ---------------- 汇总
     total = len(OUT)
     ok = sum(1 for r in OUT if r[3])

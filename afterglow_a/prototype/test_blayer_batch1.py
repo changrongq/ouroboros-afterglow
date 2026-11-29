@@ -1018,6 +1018,76 @@ def t15():
     return ("WITHDRAWN %d 条三要素齐全；不在 NOT_CHECKED；不在 OPEN 节；"
             "登记表与生成结果逐字相等" % len(LB.WITHDRAWN))
 
+
+# ============================================================ T-16（撤销必须已提交）
+
+@case("T-16", "撤销动作必须【已提交】：逐字一致 ≠ 已在历史里")
+def t16():
+    """Mion 2026-11-29（2308fd4）§二。
+
+    ⚠ Mion 原话：
+        手写日期是第二个真源；
+        而【只改工作区、不提交】是【零个真源】。
+        ⇒ 撤销了但没提交 ⇒ 时间不存在，撤销也不存在于历史里。
+      并说这条「由已有断言隐含，不需要新增」。
+
+    ⚠ 我核了：那句【不成立】。
+      T-15 ③b 的逐字比对比的是【工作区登记表】vs【工作区代码】——
+      两边都在工作区、都未提交时，它照样绿。
+      ⇒ 实证（我跑过）：把 WITHDRAWN 加一条并 write()，不提交，
+        逐字比对返回 True，而那条撤销从未出现在任何提交里。
+      ⇒ 所以本条必须单独存在：取 HEAD 版登记表来比。
+
+    ⚠ 这一条是「自制检查器」的又一处：它查的是【历史】，不是【工作区】。
+      自失效断言见 ②：构造一个 HEAD 里没有的名字，必须被识别。
+    """
+    import regenerate_withdrawn as RW
+
+    cc = RW.check_withdrawn_committed()
+
+    # ① 当前撤销条目必须在 HEAD 里
+    assert cc["ok"] is True, (
+        "WITHDRAW_REQUIRES_COMMIT violated: %s\n"
+        "   HEAD: %r\n   代码: %r" %
+        (cc["reason"], cc["head_names"], cc["code_names"]))
+
+    # ② 自失效断言：构造一个 HEAD 里没有的名字，必须被识别为「未提交」
+    #    ⚠ 若这条不红，说明 check_withdrawn_committed 根本没取到 HEAD，
+    #      它的「ok」就毫无意义（与 E-25 的「部分漏扫」同类）。
+    _orig = list(LB.WITHDRAWN)
+    try:
+        LB.WITHDRAWN = _orig + [
+            ("____这个撤销条目从未提交____",
+             "仅用于验证 check_withdrawn_committed 能识别未提交的撤销。", "无")]
+        cc2 = RW.check_withdrawn_committed()
+        assert cc2["ok"] is False, \
+            "自失效断言失败: 加入一个 HEAD 里没有的撤销条目，" \
+            "check_withdrawn_committed 仍返回 ok=True ⇒ 它没真的比较 HEAD"
+        assert any("____这个撤销条目从未提交____" == n
+                   for n in cc2["missing_in_head"]), \
+            "自失效断言失败: 未把该条目列入 missing_in_head，实测 %r" \
+            % (cc2["missing_in_head"],)
+    finally:
+        LB.WITHDRAWN = _orig
+
+    # ③ 反向：HEAD 里有、代码里没有，也必须报（撤销被悄悄抹掉）
+    try:
+        LB.WITHDRAWN = []
+        cc3 = RW.check_withdrawn_committed()
+        assert cc3["ok"] is False, \
+            "反向断言失败: 代码清空 WITHDRAWN 后，check 仍返回 ok=True"
+        assert cc3["extra_in_head"], \
+            "反向断言失败: HEAD 里有、代码里没有的条目未被识别为 extra"
+    finally:
+        LB.WITHDRAWN = _orig
+
+    # ④ 恢复后必须回到 ok
+    cc4 = RW.check_withdrawn_committed()
+    assert cc4["ok"] is True, "恢复后 check 应回到 ok=True，实测 %r" % (cc4,)
+
+    return "撤销条目已在 HEAD；未提交/被抹掉两种情形均被识别"
+
+
 # ============================================================ T-14（C-3 守护）
 
 @case("T-14", "C-3 守护：被蕴含的东西不得以 assert 形式混在用例里")
@@ -1126,13 +1196,13 @@ REPORT_HEADER = """\
 
 def main():
     print("=" * 80)
-    print("B 层第一批测试 · T-1..T-15（BINDING = v0.5 唯一）")
+    print("B 层第一批测试 · T-1..T-16（BINDING = v0.5 唯一）")
     print("  绑定 v0.4 (9031df2) + 附录A + 勘误004 (731f5a0)")
     print("       + 勘误005 (c39b07d) + 勘误006 (e9548dc)")
     print("=" * 80)
     print()
     for f in (t1, t2, t3, t4, t5, t5c, t6, t6e, t7, t8, t9, t10, t11, t12, t13,
-              t14, t15):
+              t14, t15, t16):
         f()
     passed = sum(1 for r in RESULTS if r[2])
     total = len(RESULTS)

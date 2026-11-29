@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import io
 import os
+import re
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,6 +68,71 @@ def expected_block() -> str:
     return LB.render_withdrawn_markdown()
 
 
+def head_block(repo_root: str = None) -> "str | None":
+    """取 HEAD 里登记表的那一块（含标记）。取不到返回 None。
+
+    ⚠ 为什么需要这个函数（Mion 2026-11-29 2308fd4 §二 的洞）：
+      手写日期是第二个真源；
+      而【只改工作区、不提交】是【零个真源】。
+      ⇒ 撤销了但没提交 ⇒ 时间不存在，撤销也不存在于历史里。
+
+    ⚠ Mion 原话说这条「由已有断言隐含，不需要新增」。
+      我核了：不成立。
+        逐字比对比的是【工作区登记表】vs【工作区代码】——
+        两边都在工作区、都未提交时，它照样绿。
+      ⇒ 实证：把 WITHDRAWN 加一条并 write()，不提交，
+        逐字比对返回 True，而那条撤销从未出现在任何提交里。
+      ⇒ 所以必须单独取 HEAD 版本来比。
+    """
+    if repo_root is None:
+        repo_root = os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        repo_root = os.path.normpath(repo_root)
+    rel = os.path.relpath(REGISTRY, repo_root).replace("\\", "/")
+    try:
+        r = subprocess.run(
+            ["git", "show", "HEAD:%s" % rel],
+            cwd=repo_root, capture_output=True,
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if r.returncode != 0:
+        return None
+    _pre, block, _post = _split(r.stdout)
+    return block
+
+
+def check_withdrawn_committed(repo_root: str = None) -> dict:
+    """撤销动作必须【已提交】—— 不得停留在工作区。
+
+    返回 { ok, reason, head_names, code_names, missing_in_head, extra_in_head }
+    ⇒ ok=False 时：代码里有、HEAD 里没有的撤销条目 = 未提交的撤销。
+    """
+    hb = head_block(repo_root)
+    if hb is None:
+        return {"ok": False, "reason": "取不到 HEAD 版登记表（或找不到标记）",
+                "head_names": [], "code_names": [n for n, _w, _c in LB.WITHDRAWN],
+                "missing_in_head": [n for n, _w, _c in LB.WITHDRAWN],
+                "extra_in_head": []}
+
+    head_names = re.findall(r"^### WITHDRAWN-\d+ · `(.+?)`\s*$", hb, re.M)
+    code_names = [n for n, _w, _c in LB.WITHDRAWN]
+
+    missing = [n for n in code_names if n not in head_names]
+    extra = [n for n in head_names if n not in code_names]
+
+    reason = ""
+    if missing:
+        reason = ("代码里有、HEAD 里没有 ⇒ 这些撤销【未提交】，"
+                  "等于零个真源：%r" % (missing,))
+    elif extra:
+        reason = "HEAD 里有、代码里没有 ⇒ 撤销被撤回了但没说明：%r" % (extra,)
+
+    return {"ok": not missing and not extra, "reason": reason,
+            "head_names": head_names, "code_names": code_names,
+            "missing_in_head": missing, "extra_in_head": extra}
+
+
 def check() -> int:
     blk = current_block()
     if blk is None:
@@ -94,6 +161,18 @@ def check() -> int:
     print("       条目数：%d" % len(LB.WITHDRAWN))
     for i, (name, _w, _c) in enumerate(LB.WITHDRAWN, 1):
         print("       WITHDRAWN-%d · %s" % (i, name))
+
+    # ⚠ 逐字一致只证明「两处一致」，不证明「已提交」。
+    #   只改工作区、不提交 ⇒ 两处仍一致，而撤销不在历史里。
+    cc = check_withdrawn_committed()
+    if not cc["ok"]:
+        print()
+        print("[FAIL] 撤销动作未提交（§二 的洞）")
+        print("       %s" % cc["reason"])
+        print("       HEAD: %r" % (cc["head_names"],))
+        print("       代码: %r" % (cc["code_names"],))
+        return 1
+    print("[ OK ] 撤销条目已提交（HEAD 与代码一致）")
     return 0
 
 
