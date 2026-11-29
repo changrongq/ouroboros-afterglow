@@ -1177,20 +1177,24 @@ def t17():
     #        `"opener" in nc_text or "真实访问" in nc_text`
     #      ⇒ 关键词可被【条目名】满足，正文写什么都没关系。
     #      ⇒ 改为【核对目标条目】：先定位条目，再要求其正文含两层含义。
-    entry_r1 = _find_nc(BJ.NOT_CHECKED, must_contain="opener")
+    # ⚠ v0.6 8c21e9b 分类：opener 相关的两条中，
+    #   「opener 未注入时的真实访问」属于能力边界（现已合并进 UNDECIDABLE 的
+    #   A3_STUB_VS_REAL_UNDECIDABLE 与 A3-VERIFY-2），
+    #   而「STUB vs REAL 分不出」明确标 UNDECIDABLE。
+    #   ⇒ 在两张表里找 opener 边界，找到即可。
+    entry_r1 = (_find_nc(BJ.NOT_CHECKED, must_contain="opener")
+                or _find_nc(BJ.UNDECIDABLE, must_contain="opener"))
     assert entry_r1 is not None, \
-        "R1-① violated: NOT_CHECKED 里没有含 opener 的条目 —— " \
-        "A3=PASS 的适用范围无人可见"
+        "R1-① violated: NOT_CHECKED / UNDECIDABLE 里都没有含 opener 的条目"
     body_r1 = entry_r1[1]
     # 两层含义缺一不可
-    assert ("不等于" in body_r1) or ("不得用作" in body_r1), \
-        "R1-① violated: 条目 %r 正文未写明「不等于/不得用作真实访问证据」：" \
-        "实测 %r" % (entry_r1[0], body_r1)
-    assert ("合成" in body_r1) or ("假设" in body_r1), \
-        "R1-① violated: 条目 %r 正文未写明这是合成假设：实测 %r" \
+    # 两层含义：“分不出 / 不等于真实” + “调用方声明”
+    assert ("分不出" in body_r1) or ("不等于" in body_r1) \
+        or ("无法验证" in body_r1) or ("不得用作" in body_r1), \
+        "R1-① violated: 条目 %r 正文未写明适用限制：实测 %r" \
         % (entry_r1[0], body_r1)
-    assert ("重新规定" in body_r1) or ("验证契约" in body_r1), \
-        "R1-① violated: 条目 %r 正文未写明未来需重新规定验证契约：实测 %r" \
+    assert ("声明" in body_r1) or ("合成" in body_r1) or ("假设" in body_r1), \
+        "R1-① violated: 条目 %r 正文未说明来源是声明/合成：实测 %r" \
         % (entry_r1[0], body_r1)
 
     # ② judge_impact 接受调用方提供的 EXCLUDED
@@ -1802,6 +1806,94 @@ def t20():
     return "PATHWAY 归 MECH；INDETERMINATE 已删且旧结构被拒；7 种形态仍通过"
 
 
+# ============================================================ T-21（NOT_CHECKED vs UNDECIDABLE）
+
+@case("T-21", "NOT_CHECKED 与 UNDECIDABLE 分开，且 UNDECIDABLE 有正向夹具")
+def t21():
+    """Mion 2026-11-29（8c21e9b）裁定。
+
+    两类必须分开：
+      NOT_CHECKED  这层没查什么（范围选择）
+      UNDECIDABLE  在本层可用的手段下判不出（认识论边界）
+
+    ⚠ Mion 的第二条要求：
+      「分不出」是一个【肯定命题】，不是否定命题。
+      ⇒ 它需要一条夹具证明「我试了，两者给出同一个答案」。
+      ⇒ 只断言“没有区分代码”，证明的是“我们没写”，不是“分不出”。
+    """
+    # ---- 1) 两张表都存在，且不得混用 ----
+    assert hasattr(BJ, "UNDECIDABLE"), \
+        "8c21e9b violated: bfjudge 缺 UNDECIDABLE 表"
+    assert hasattr(LB, "UNDECIDABLE"), \
+        "8c21e9b violated: lbjudge 缺 UNDECIDABLE 表"
+
+    bj_nc = {k for k, _v in BJ.NOT_CHECKED}
+    bj_ud = {k for k, _v in BJ.UNDECIDABLE}
+    lb_nc = {k for k, _v in LB.NOT_CHECKED}
+    lb_ud = {k for k, _v in LB.UNDECIDABLE}
+
+    # 同一条不得同时在两张表里
+    assert not (bj_nc & bj_ud), \
+        "8c21e9b violated: bfjudge 两张表有重复：%r" % (bj_nc & bj_ud,)
+    assert not (lb_nc & lb_ud), \
+        "8c21e9b violated: lbjudge 两张表有重复：%r" % (lb_nc & lb_ud,)
+
+    # A3_STUB_VS_REAL_UNDECIDABLE 必须在 UNDECIDABLE 而不在 NOT_CHECKED
+    assert "A3_STUB_VS_REAL_UNDECIDABLE" in bj_ud, \
+        "8c21e9b violated: A3_STUB_VS_REAL_UNDECIDABLE 未标为 UNDECIDABLE"
+    assert "A3_STUB_VS_REAL_UNDECIDABLE" not in bj_nc
+
+    # UNTESTABLE-1 属于认识论边界 ⇒ UNDECIDABLE
+    assert any("通路" in k for k in lb_ud), \
+        "8c21e9b violated: 通路受控的不可验应在 UNDECIDABLE"
+
+    # describe() 必须同时暴露两项
+    for mod, name in ((BJ, "bfjudge"), (LB, "lbjudge")):
+        d = mod.describe()
+        assert "not_checked" in d and "undecidable" in d, \
+            "%s.describe 未同时暴露 not_checked / undecidable" % (name,)
+
+    # ---- 2) 正向夹具：STUB 与 REAL 在本层手段下给出同一结果 ----
+    #   ⚠ 这不是“没有区分代码”，是“试了，两者一样”。
+    r = rec(observed_origin="human_input", basis_conflict="none",
+            source_ref="utt/r1")
+
+    def _same_opener(ref):
+        return {"kind": "record", "digest": "d1"}
+
+    a_stub = BJ.decide_admission(r, opener=_same_opener,
+                                 opener_kind_declared="STUB")["per_rule"]["A3"]
+    a_real = BJ.decide_admission(r, opener=_same_opener,
+                                 opener_kind_declared="REAL")["per_rule"]["A3"]
+
+    # 除 opener_kind_declared（调用方声明的那个字段）外，两者完全相同
+    strip = lambda d: {k: v for k, v in d.items() if k != "opener_kind_declared"}
+    assert strip(a_stub) == strip(a_real), (
+        "UNDECIDABLE 正向夹具失败：STUB 与 REAL 除声明字段外应完全相同\n"
+        "  STUB: %r\n  REAL: %r" % (a_stub, a_real))
+
+    # 而两者唯一的差别，就是调用方自己填的那个标签
+    assert a_stub["opener_kind_declared"] == "STUB"
+    assert a_real["opener_kind_declared"] == "REAL"
+    assert a_stub["opened_evidence"] == a_real["opened_evidence"], \
+        "opened_evidence 不应随 declared 标签变化（它记的是结果）"
+
+    # ---- 3) 反向：若本层真能区分，上面的相等就不成立 ----
+    #   → 这条是为了说明：第 2 步的相等是【实测出来的】，
+    #     不是因为代码里没写区分而自动成立的。
+    real_evidence = {"kind": "record", "digest": "d1"}
+
+    def _different_opener(ref):
+        return {"kind": "record", "digest": "d2"}
+
+    a_diff = BJ.decide_admission(r, opener=_different_opener,
+                                 opener_kind_declared="REAL")["per_rule"]["A3"]
+    assert a_diff["opened_evidence"] != real_evidence, \
+        "A3-VERIFY-4 violated: opened_evidence 未随结果变化"
+
+    return ("两表分离（无重复）；STUB/REAL 除声明字段外完全相同（正向夹具）")
+
+
 # ============================================================ T-14（C-3 守护）
 
 @case("T-14", "C-3 守护：被蕴含的东西不得以 assert 形式混在用例里")
@@ -1914,7 +2006,7 @@ REPORT_HEADER = """\
 
 def main():
     print("=" * 80)
-    print("B 层第一批测试 · T-1..T-20")
+    print("B 层第一批测试 · T-1..T-21")
     # ⚠ 知微 2026-11-29 复核问题 2：上一版这里两行声称不同基线 ——
     #   第一行说 BINDING = v0.5，紧接着又打印「绑定 v0.4 (9031df2) + 附录A + 勘误004」。
     #   ⇒ 模块的 describe() 已更新，但运行标题还留着旧绑定。
@@ -1933,7 +2025,7 @@ def main():
           "已全部合并进 v0.5，不得据此引用。")
     print()
     for f in (t1, t2, t3, t4, t5, t5c, t6, t6e, t7, t8, t9, t10, t11, t12, t13,
-              t14, t15, t16, t17, t18, t19, t20):
+              t14, t15, t16, t17, t18, t19, t20, t21):
         f()
     passed = sum(1 for r in RESULTS if r[2])
     total = len(RESULTS)

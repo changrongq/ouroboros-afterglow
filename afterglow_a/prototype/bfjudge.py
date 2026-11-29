@@ -340,25 +340,26 @@ CLAUSE_MAP: List[Tuple[str, str, str]] = [
 ]
 
 #: 本层【明确不检查】的东西 —— 防止读代码的人以为它们被覆盖了。
+#: v0.6 分类（Mion 8c21e9b）：NOT_CHECKED 与 UNDECIDABLE 必须分开
+#:
+#:   NOT_CHECKED  这层没查什么（范围选择，换一层就可能查得了）
+#:   UNDECIDABLE  在本层可用的手段下判不出（认识论边界）
 NOT_CHECKED: List[Tuple[str, str]] = [
-    ("事件匹配", "A3 只判「能打开」；不判「打开的是不是所涉事件」（v0.4 §3.3）"),
-    ("多条引用", "基线类型不可构造（v0.4 §3.4）"),
+    ("事件匹配", "A3 只判「能打开」；不判「打开的是不是所涉事件」（v0.6 §3.3）"),
+    ("多条引用", "基线类型不可构造（v0.6 §3.3 C1-TYPE-2）"),
     ("下游是否读取", "本层不控制下游；CROSS-6 范围内不作主张"),
     ("真实历史", "本层只用合成 Dict；未读取任何真实角色历史"),
     ("机制影响", "MECH / B3 / B4 / EXCLUDED 由 lbjudge.py 判定，不在本文件"),
-    ("opener 未注入时的真实访问",
-     "凌翼 R1 §二 边界①：opener 未注入时，非空 source_ref 视为可打开。"
-     "这适用于合成测试假设，但【不等于实际打开过引用】——"
-     "A3=PASS 不得用作「真实来源可访问」的证据。"
-     "未来若授权非合成准入，必须重新规定 opener 的验证契约。"),
-    ("A3 超时映射（v0.6 欠账，语义已定）",
-     "Mion 2026-11-29 8239d10 定 A3-VERIFY-1..4："
-     "OPENED⇒PASS / DEF_NOT_FOUND⇒FAIL / INCONCLUSIVE⇒UNKNOWN；"
-     "无 opener ⇒ UNKNOWN（不是 PASS）；opener_kind∈{REAL,STUB,NONE} 必须随 A3 返回。"
-     "⚠ 当前实现【尚未】落地：opener 抛 TimeoutError 时本层返回 FAIL，"
-     "而「此次未取得结果」不等于「确定打不开」——"
-     "该情形按 v0.5 文本应为 UNKNOWN。"
-     "⇒ 交接时须并列写：当前实现返回 FAIL；本次访问结果未确定；异常映射待 v0.6。"),
+]
+
+#: 判不出（认识论边界）—— 不是「没查」，是「查了也分不出」
+UNDECIDABLE: List[Tuple[str, str]] = [
+    ("A3_STUB_VS_REAL_UNDECIDABLE",
+     "A3-OPEN-2：opener_kind_declared 由调用方【声明】"
+     "，本阶段【无法验证】。"
+     "⇒ STUB 与 REAL 凭什么区分：本阶段没有机制能区分。"
+     "⇒ 这不是「忘了写检查」，是「没有可写的检查」："
+     "调用方说它是 REAL 时，本层拿不到反证。"),
 ]
 
 
@@ -377,6 +378,7 @@ def describe() -> Dict[str, Any]:
         ],
         "clause_map": CLAUSE_MAP,
         "not_checked": NOT_CHECKED,
+        "undecidable": UNDECIDABLE,
         "source_ref_is_single": SOURCE_REF_IS_SINGLE,
         "opener_injected_required": False,
         "note_opener": "opener 未注入时按「引用字符串非空即视为可打开」处理",

@@ -639,10 +639,16 @@ def main():
     #     若有人把这条从登记里删掉，读代码的人就看不到适用范围。
     orig_bj_nc = list(BJ.NOT_CHECKED)
 
+    orig_bj_ud_for22 = list(BJ.UNDECIDABLE)
+
     def patch_t17():
+        # v0.6 分类后，opener 边界在 UNDECIDABLE；两张表都清掉才算撤销
         BJ.NOT_CHECKED = [(k, v) for k, v in orig_bj_nc if "opener" not in v]
-    mutate("M-22", "撤掉 opener 边界的 NOT_CHECKED 登记（R1-①）", patch_t17,
-           lambda: setattr(BJ, "NOT_CHECKED", list(orig_bj_nc)), "t17")
+        BJ.UNDECIDABLE = [(k, v) for k, v in orig_bj_ud_for22
+                          if "opener" not in v]
+    mutate("M-22", "撤掉 opener 边界的登记（R1-①，两表均清）", patch_t17,
+           lambda: (setattr(BJ, "NOT_CHECKED", list(orig_bj_nc)),
+                    setattr(BJ, "UNDECIDABLE", list(orig_bj_ud_for22))), "t17")
 
     # ---------------- M-22b：opener 声明成「必需」（掩盖合成假设）
     orig_bj_desc = BJ.describe
@@ -735,8 +741,8 @@ def main():
     def patch_t18c():
         with io.open(t_path2, encoding="utf-8") as fh:
             src = fh.read()
-        old = '    print("B 层第一批测试 · T-1..T-20")\n'
-        new = ('    print("B 层第一批测试 · T-1..T-20")\n'
+        old = '    print("B 层第一批测试 · T-1..T-21")\n'
+        new = ('    print("B 层第一批测试 · T-1..T-21")\n'
                '    print("  绑定 v0.4 (9031df2) + 附录A")\n')
         with io.open(t_path2, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(src.replace(old, new, 1))
@@ -744,9 +750,9 @@ def main():
     def unpatch_t18c():
         with io.open(t_path2, encoding="utf-8") as fh:
             src = fh.read()
-        old = ('    print("B 层第一批测试 · T-1..T-20")\n'
+        old = ('    print("B 层第一批测试 · T-1..T-21")\n'
                '    print("  绑定 v0.4 (9031df2) + 附录A")\n')
-        new = '    print("B 层第一批测试 · T-1..T-20")\n'
+        new = '    print("B 层第一批测试 · T-1..T-21")\n'
         with io.open(t_path2, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(src.replace(old, new, 1))
     mutate("M-28", "运行标题手写旧版本号（知微问题 2）", patch_t18c,
@@ -1020,6 +1026,59 @@ def main():
         LB.check_e21_invariant = bad
     mutate("M-49", "不拒绝已删字段 INDETERMINATE", patch_t20c,
            lambda: setattr(LB, "check_e21_invariant", orig_inv2), "t20")
+
+    # ================================================================
+    # 分类裁定（Mion 8c21e9b）：NOT_CHECKED vs UNDECIDABLE
+    # ================================================================
+
+    # ---------------- M-50：两张表合并（分类失效）
+    orig_bj_ud = list(BJ.UNDECIDABLE)
+    orig_lb_ud = list(LB.UNDECIDABLE)
+
+    def patch_t21():
+        BJ.NOT_CHECKED = list(BJ.NOT_CHECKED) + list(orig_bj_ud)
+        BJ.UNDECIDABLE = []
+    mutate("M-50", "把 UNDECIDABLE 并回 NOT_CHECKED（bfjudge）", patch_t21,
+           lambda: (setattr(BJ, "NOT_CHECKED",
+                            [x for x in BJ.NOT_CHECKED if x not in orig_bj_ud]),
+                    setattr(BJ, "UNDECIDABLE", list(orig_bj_ud))), "t21")
+
+    # ---------------- M-51：A3_STUB_VS_REAL 不在 UNDECIDABLE
+    def patch_t21b():
+        BJ.UNDECIDABLE = [x for x in orig_bj_ud
+                          if x[0] != "A3_STUB_VS_REAL_UNDECIDABLE"]
+    mutate("M-51", "A3_STUB_VS_REAL_UNDECIDABLE 从 UNDECIDABLE 移除",
+           patch_t21b,
+           lambda: setattr(BJ, "UNDECIDABLE", list(orig_bj_ud)), "t21")
+
+    # ---------------- M-52：STUB 与 REAL 结果不同（说明本层真能区分）
+    #   这一条验的是【正向夹具本身】：
+    #   若本层真能区分，那 T-21 的相等断言就应该失败。
+    orig_a3_2 = BJ._a3
+
+    def patch_t21c():
+        def bad(rec_, opener=None, opener_kind_declared="NONE"):
+            d = orig_a3_2(rec_, opener, opener_kind_declared)
+            # 错误：本层假装能区分 STUB/REAL
+            if opener_kind_declared == "STUB" and d.get("opened_evidence"):
+                d["opened_evidence"] = dict(d["opened_evidence"],
+                                            digest="STUB_PROOF")
+            return d
+        BJ._a3 = bad
+    mutate("M-52", "本层假装能区分 STUB/REAL（正向夹具失效）",
+           patch_t21c, lambda: setattr(BJ, "_a3", orig_a3_2), "t21")
+
+    # ---------------- M-53：describe 不暴露 undecidable
+    orig_bj_desc2 = BJ.describe
+
+    def patch_t21d():
+        def bad():
+            d = orig_bj_desc2()
+            d.pop("undecidable", None)
+            return d
+        BJ.describe = bad
+    mutate("M-53", "describe 不暴露 undecidable", patch_t21d,
+           lambda: setattr(BJ, "describe", orig_bj_desc2), "t21")
 
     # ---------------- 汇总
     total = len(OUT)

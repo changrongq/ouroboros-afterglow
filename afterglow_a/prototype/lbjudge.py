@@ -1055,9 +1055,20 @@ CLAUSE_MAP: List[Tuple[str, str, str]] = [
      "勘误005 E-22-3(b)"),
 ]
 
+#: v0.6 分类（Mion 8c21e9b）：NOT_CHECKED 与 UNDECIDABLE 必须分开
+#:
+#:   NOT_CHECKED  关于【本层】的陈述：这层没查什么。
+#:                主语是【我们】—— 一个范围选择，
+#:                换一层 / 换一个工具就可能查得了。
+#:   UNDECIDABLE  关于【这件事】的陈述：在本层可用的手段下判不出。
+#:                主语是【这件事】—— 一个认识论边界，
+#:                换工具也未必有用，因为区分依据不存在。
+#:
+#: ⚠ 混在一个词里的后果：
+#:   把 UNDECIDABLE 记成 NOT_CHECKED ⇒ 下一个人以为「加个检查就能解决」。
+#:   把 NOT_CHECKED 记成 UNDECIDABLE ⇒ 下一个人以为「本来就判不出」，变成免责。
 NOT_CHECKED: List[Tuple[str, str]] = [
-    ("真实通路是否受控", "UNTESTABLE-1：本阶段不可验（v0.4 §六）"),
-    ("归属性", "只检出存在性，不检出「是哪一条」（v0.4 §六）"),
+    ("归属性", "只检出存在性，不检出「是哪一条」（v0.6 §六）"),
     ("真实历史", "只用合成夹具；未读取任何真实角色历史"),
     ("B1/B2", "被保存 / 被检索不在本层；本层只判 B3/B4/MECH"),
     ("别名化消费 E-21-2", NOT_CHECKED_E21),
@@ -1066,6 +1077,13 @@ NOT_CHECKED: List[Tuple[str, str]] = [
      "合成夹具可人为给 EXCLUDED=True 从而触发 B4=ESTABLISHED ——"
      "这只能证明【判定分支可触发】，"
      "不能证明【真实世界的替代解释已被排除】。"),
+]
+
+#: 判不出（认识论边界）—— 不是「没查」，是「查了也分不出」
+UNDECIDABLE: List[Tuple[str, str]] = [
+    ("真实通路是否受控",
+     "UNTESTABLE-1：通路能否禁干净，本阶段不可验。"
+     "⇒ 换工具也未必有用：没有「通路已受控」的判定依据。"),
 ]
 
 #: v0.5 E-28：三处必须分开，不得混算
@@ -1241,6 +1259,7 @@ def describe() -> Dict[str, Any]:
         ],
         "clause_map": CLAUSE_MAP,
         "not_checked": NOT_CHECKED,
+        "undecidable": UNDECIDABLE,
         "mech_detected_reachable_in_this_stage": False,
         "mech_detected_enforcement": "E-22-1：pathway=True 抛 UnsupportedPremise",
         "mech_detected_assertion": "test_blayer_batch1.py::t8 / t9",
