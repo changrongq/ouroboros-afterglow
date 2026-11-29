@@ -36,13 +36,32 @@ def _run_one(name):
     return bool(T.RESULTS and T.RESULTS[0][2]), (T.RESULTS[0][3] if T.RESULTS else "")
 
 
+def _reload_test_module():
+    """重新从磁盘加载 test_blayer_batch1，并把新模块绑回 T。
+
+    ⚠ 只有【改磁盘】的变异需要它；改内存对象的不需要。
+      但无条件重载也是安全的（重载后内存改动会失效），
+      所以只在 mutate 前后各做一次。
+    """
+    global T
+    import importlib
+    T = importlib.reload(T)
+    return T
+
+
 def mutate(cid, desc, patch, unpatch, test_name):
     """注入变异 → 断言该测试变红 → 还原。"""
     patch()
     try:
+        # ⚠ 若变异改的是【磁盘上的 test_blayer_batch1.py】，
+        #   _run_one 跑的却是【已导入的模块】——
+        #   两者不是同一份代码，变异等于没生效。
+        #   ⇒ 改磁盘就必须重载（M-38 / M-54 都踩过这个）。
+        _reload_test_module()
         ok, detail = _run_one(test_name)
     finally:
         unpatch()
+        _reload_test_module()
     # 变异生效后测试必须【失败】
     passed = (ok is False)
     OUT.append((cid, desc, test_name, passed, detail))
@@ -1079,6 +1098,60 @@ def main():
         BJ.describe = bad
     mutate("M-53", "describe 不暴露 undecidable", patch_t21d,
            lambda: setattr(BJ, "describe", orig_bj_desc2), "t21")
+
+    # ================================================================
+    # 知微 v0.6 复核的三处（T-6 断言对象 / 旧字段 / STUB 标记）
+    # ================================================================
+
+    # ---------------- M-54：T-6 退回「只传标量」，但仍声称逐项列出
+    #   这不是改实现，是改【断言对象】”——
+    #   知微指出的就是这个：断言上游 ex["remaining"]，却写成下游行为。
+    #   ⚠ 若未来有人拆回单标量调用，且断言改回上游，T-6 必须红。
+    t_path4 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "test_blayer_batch1.py")
+
+    def patch_t6():
+        with io.open(t_path4, encoding="utf-8") as fh:
+            src = fh.read()
+        old = "        excluded_result=ex,\n        run=\"run-1\", fixture=\"T-6\""
+        neww = "        excluded=ex[\"EXCLUDED\"],\n        run=\"run-1\", fixture=\"T-6\""
+        with io.open(t_path4, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(src.replace(old, neww, 1))
+
+    def unpatch_t6():
+        with io.open(t_path4, encoding="utf-8") as fh:
+            src = fh.read()
+        old = "        excluded=ex[\"EXCLUDED\"],\n        run=\"run-1\", fixture=\"T-6\""
+        neww = "        excluded_result=ex,\n        run=\"run-1\", fixture=\"T-6\""
+        with io.open(t_path4, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(src.replace(old, neww, 1))
+    mutate("M-54", "T-6 退回只传标量（下游无 remaining）", patch_t6,
+           unpatch_t6, "t6")
+
+    # ---------------- M-55：入口不再拒旧字段 INDETERMINATE
+    orig_validate2 = LB._validate_excluded_result
+
+    def patch_t20d():
+        def bad(e):
+            r = dict(e)
+            r.pop("INDETERMINATE", None)
+            return orig_validate2(r)
+        LB._validate_excluded_result = bad
+    mutate("M-55", "入口不再拒旧字段 INDETERMINATE", patch_t20d,
+           lambda: setattr(LB, "_validate_excluded_result", orig_validate2), "t20")
+
+    # ---------------- M-56：STUB 不标 ACCESS_WITNESSED_BY_STUB
+    orig_a3_3 = BJ._a3
+
+    def patch_t21e():
+        def bad(rec_, opener=None, opener_kind_declared="NONE"):
+            d = orig_a3_3(rec_, opener, opener_kind_declared)
+            d.pop("access_witnessed_by_stub", None)
+            d.pop("access_witness_note", None)
+            return d
+        BJ._a3 = bad
+    mutate("M-56", "STUB 不标 ACCESS_WITNESSED_BY_STUB", patch_t21e,
+           lambda: setattr(BJ, "_a3", orig_a3_3), "t21")
 
     # ---------------- 汇总
     total = len(OUT)

@@ -312,9 +312,16 @@ def t6():
     assert ex["EXCLUDED"] is False, "空跑重现 ⇒ EXCLUDED 必为 False"
     assert ex["reason"] == "NEGATIVE_CONTROL_REPRODUCED_DRIFT", ex["reason"]
 
+    # ⚠ 知微 2026-11-29 v0.6 复核：上一版只把标量交给下游，
+    #   却对【上游】ex["remaining"] 作断言，输出写「未排除项逐条列出」。
+    #   ⇒ 实测：只传标量时下游 reason 被改写成 ALTERNATIVES_NOT_ALL_EXCLUDED、
+    #     remaining 字段不存在、计数 None。
+    #   ⇒ 修正：上游给了整份结果，就【整份传】，并对下游 d 断言。
+
+    # --- 路径 A：整份传入（下游逐项列出）---
     d = LB.judge_impact(
         {"delivered": True, "readout_valid": True, "delta": 0.3},
-        excluded=ex["EXCLUDED"],
+        excluded_result=ex,
         run="run-1", fixture="T-6", readout="readout-1")
 
     assert d["B3-OBS"]["delta"] == 0.3, \
@@ -323,10 +330,30 @@ def t6():
     assert d["B4"] == "INDETERMINATE", \
         "EXCLUDED=False ⇒ B4 必为 INDETERMINATE，实测 %r" % d["B4"]
     assert d.get("unexcluded") is True, "必须标出「列未排除项」"
-    # 未排除项要能被列出（§4.4「列未排除项」）
-    assert ex["remaining"] == alternatives, \
-        "未排除项应逐条列出，实测 %r" % ex["remaining"]
-    return "EXCLUDED=FALSE / delta 保留 0.3 / B4=INDETERMINATE / 未排除项逐条列出"
+    # 下游自己的 remaining 必须逐条列出（不是上游的）
+    assert d["remaining"] == alternatives, \
+        "下游 remaining 应逐条列出，实测 %r" % d.get("remaining")
+    assert d["unexcluded_count"] == len(alternatives), \
+        "下游计数应为 %d，实测 %r" \
+        % (len(alternatives), d.get("unexcluded_count"))
+    assert d["reason"] == ex["reason"], \
+        "下游理由应与上游同源：上游=%r 下游=%r" \
+        % (ex["reason"], d.get("reason"))
+
+    # --- 路径 B：只传标量（应如实写明“仅判未定”）---
+    #   ⚠ 这一路不得写「逐项列出」—— 它只能证明分支可触发。
+    d2 = LB.judge_impact(
+        {"delivered": True, "readout_valid": True, "delta": 0.3},
+        excluded=ex["EXCLUDED"],
+        run="run-1", fixture="T-6", readout="readout-1")
+    assert d2["B4"] == "INDETERMINATE"
+    assert d2.get("unexcluded_count") is None, \
+        "只传标量时不得报计数，实测 %r" % (d2.get("unexcluded_count"),)
+    assert "remaining" not in d2, \
+        "只传标量时不得凭空出现 remaining 字段"
+
+    return ("整份传入：下游逐项列出 2 项且理由同源；"
+            "只传标量：仅判未定，不报计数")
 
 
 # ============================================================ T-6e（L-B EXCLUDED）
@@ -1445,8 +1472,8 @@ def t18():
         for reason in REASONS:
             for rem in ([], ["drift"]):
                 shape = (tri, reason, bool(rem))
+                # v0.6：INDETERMINATE 已删，不得再构造
                 e = {"EXCLUDED": tri,
-                     "INDETERMINATE": (tri is None),
                      "excluded_undetermined": (tri is None),
                      "remaining": rem, "reason": reason}
                 try:
@@ -1795,6 +1822,17 @@ def t20():
             caught2 = True
         assert caught2, \
             "v0.6 裁定③ violated: 带已删字段 INDETERMINATE 的结构未被拒绝"
+        # ⚠ 知微 v0.6 复核：上一版只验了 check_e21_invariant，
+        #   而【公开消费入口 judge_impact】仍接受带旧字段的结果。
+        #   ⇒ 两个入口都必须拒。
+        caught3b = False
+        try:
+            LB.judge_impact(obs, excluded_result=bad2, **sc)
+        except (ValueError, TypeError):
+            caught3b = True
+        assert caught3b, \
+            "v0.6 裁定③ violated（知微复核）：" \
+            "judge_impact 仍接受带旧字段的结果"
 
     # ③ 生产者的 7 种形态仍全部通过（删字段不能改变形态）
     assert len(LB.PRODUCER_SHAPES) == 7
@@ -1867,16 +1905,34 @@ def t21():
                                  opener_kind_declared="REAL")["per_rule"]["A3"]
 
     # 除 opener_kind_declared（调用方声明的那个字段）外，两者完全相同
-    strip = lambda d: {k: v for k, v in d.items() if k != "opener_kind_declared"}
+    # ⚠ A3-VERIFY-3 之后，STUB 会多一个 ACCESS_WITNESSED_BY_STUB 标记。
+    #   那个标记也是「调用方声明」的回声，不是本层查出的事实。
+    #   ⇒ 比对时要把【所有由声明派生的字段】一起剥掉。
+    DECLARED_DERIVED = {"opener_kind_declared", "access_witnessed_by_stub",
+                        "access_witness_note"}
+    strip = lambda d: {k: v for k, v in d.items() if k not in DECLARED_DERIVED}
     assert strip(a_stub) == strip(a_real), (
-        "UNDECIDABLE 正向夹具失败：STUB 与 REAL 除声明字段外应完全相同\n"
-        "  STUB: %r\n  REAL: %r" % (a_stub, a_real))
+        "UNDECIDABLE 正向夹具失败：剥掉声明派生字段后，两者应完全相同\n"
+        "  STUB: %r\n  REAL: %r\n  剥后 STUB: %r\n  剥后 REAL: %r"
+        % (a_stub, a_real, strip(a_stub), strip(a_real)))
 
     # 而两者唯一的差别，就是调用方自己填的那个标签
     assert a_stub["opener_kind_declared"] == "STUB"
     assert a_real["opener_kind_declared"] == "REAL"
     assert a_stub["opened_evidence"] == a_real["opened_evidence"], \
         "opened_evidence 不应随 declared 标签变化（它记的是结果）"
+
+    # ---- 4) A3-VERIFY-3：STUB 必须标 ACCESS_WITNESSED_BY_STUB ----
+    #   ⚠ 知微 v0.6 复核：这个字面标记上一版完全没有。
+    assert a_stub.get("access_witnessed_by_stub") is True, \
+        "A3-VERIFY-3 violated: STUB 必须标 ACCESS_WITNESSED_BY_STUB"
+    assert "ACCESS_WITNESSED_BY_STUB" in a_stub.get("access_witness_note", ""), \
+        "A3-VERIFY-3 violated: 标记文本应含字面 ACCESS_WITNESSED_BY_STUB"
+    assert not a_real.get("access_witnessed_by_stub"), \
+        "A3-VERIFY-3 violated: REAL 不应带 STUB 标记"
+    # 标记必须明说「不得用作真实可访问证据」
+    assert "不得用作" in a_stub.get("access_witness_note", ""), \
+        "A3-VERIFY-3 violated: 标记未说明使用限制"
 
     # ---- 3) 反向：若本层真能区分，上面的相等就不成立 ----
     #   → 这条是为了说明：第 2 步的相等是【实测出来的】，

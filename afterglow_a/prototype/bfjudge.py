@@ -189,7 +189,18 @@ def _a3(rec: Dict[str, Any],
     # 正常返回 ⇒ OPENED ⇒ PASS
     # A3-OPEN-3：opened_evidence 只说明「取到了什么」，不做语义判断。
     evidence = _make_evidence(returned)
-    return _out("PASS", evidence)
+    out = _out("PASS", evidence)
+    # ⚠ A3-VERIFY-3（知微 2026-11-29 v0.6 复核：上一版未标）：
+    #   STUB ⇒ A3 可 PASS，但报告必须标 ACCESS_WITNESSED_BY_STUB，
+    #   且不得把这个 PASS 用作“真实来源可访问”的证据。
+    #   ⇒ 标记必须进返回结构，不能只在报告里说。
+    if opener_kind_declared == "STUB":
+        out["access_witnessed_by_stub"] = True
+        out["access_witness_note"] = (
+            "ACCESS_WITNESSED_BY_STUB：本次 PASS 的访问见证来自"
+            "调用方声明的 STUB opener；"
+            "不得用作「真实来源可访问」的证据。")
+    return out
 
 
 #: opener_kind_declared 的合法值（v0.6 §3.3 A3-VERIFY-3）

@@ -366,6 +366,16 @@ def _validate_excluded_result(e: Dict[str, Any]) -> None:
       · 剩余项必须与理由一致（NOT_ALL_EXCLUDED ⇔ 非空 remaining）
       · 缺字段或相互矛盾 ⇒ ValueError，不以默认肯定理由修补
     """
+    # ⚠ 知微 2026-11-29 v0.6 复核：旧字段必须在【入口就拒。
+    #   上一版只在 check_e21_invariant 里拒，
+    #   而 judge_impact 走的是 _validate_excluded_result，
+    #   所以「旧结构被拒」只对一半入口成立。
+    if "INDETERMINATE" in e:
+        raise ValueError(
+            "v0.6 裁定③ violated：excluded 结果不得再带 "
+            "INDETERMINATE 字段（已删：与 excluded_undetermined 恒等）。"
+            "诊断：实测 keys=%r" % (sorted(e),))
+
     missing = [k for k in _E24_REQUIRED if k not in e]
     if missing:
         raise ValueError(
