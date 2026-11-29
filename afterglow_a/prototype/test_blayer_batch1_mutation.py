@@ -630,6 +630,66 @@ def main():
     mutate("M-21b", "取不到 HEAD 版登记表", patch_t21b,
            lambda: setattr(RW, "head_block", orig_head_block), "t16")
 
+    # ================================================================
+    # 凌翼 R1 三处边界（T-17）
+    # ================================================================
+
+    # ---------------- M-22：① opener 边界从 NOT_CHECKED 撤掉
+    #   ⚠ 凌翼 R1 §二 ①：A3=PASS 不得用作「真实来源可访问」的证据。
+    #     若有人把这条从登记里删掉，读代码的人就看不到适用范围。
+    orig_bj_nc = list(BJ.NOT_CHECKED)
+
+    def patch_t17():
+        BJ.NOT_CHECKED = [(k, v) for k, v in orig_bj_nc if "opener" not in v]
+    mutate("M-22", "撤掉 opener 边界的 NOT_CHECKED 登记（R1-①）", patch_t17,
+           lambda: setattr(BJ, "NOT_CHECKED", list(orig_bj_nc)), "t17")
+
+    # ---------------- M-22b：opener 声明成「必需」（掩盖合成假设）
+    orig_bj_desc = BJ.describe
+
+    def patch_t17b():
+        def bad_desc():
+            d = orig_bj_desc()
+            d["opener_injected_required"] = True
+            return d
+        BJ.describe = bad_desc
+    mutate("M-22b", "把 opener 声明成必需（掩盖合成假设）", patch_t17b,
+           lambda: setattr(BJ, "describe", orig_bj_desc), "t17")
+
+    # ---------------- M-23：② EXCLUDED 由调用方提供这条登记被撤掉
+    orig_lb_nc = list(LB.NOT_CHECKED)
+
+    def patch_t17c():
+        LB.NOT_CHECKED = [(k, v) for k, v in orig_lb_nc
+                          if "调用方" not in v]
+    mutate("M-23", "撤掉「EXCLUDED 由调用方提供」登记（R1-②）", patch_t17c,
+           lambda: setattr(LB, "NOT_CHECKED", list(orig_lb_nc)), "t17")
+
+    # ---------------- M-24：③ pathway=True 不再抛（绕过门禁）
+    #   ⚠ 凌翼明写「这一限制应继续保留」。
+    orig_mech2 = LB.judge_mechanism
+
+    def patch_t17d():
+        def lax(r_a, r_b, pathway_registered_and_controlled, **kw):
+            return {"MECH": "INDETERMINATE",
+                    "scope": LB._scope("r", "f", "o"),
+                    "reasons": ["LAX"]}
+        LB.judge_mechanism = lax
+    mutate("M-24", "pathway=True 不再抛（绕过 R1-③ 门禁）", patch_t17d,
+           lambda: setattr(LB, "judge_mechanism", orig_mech2), "t17")
+
+    # ---------------- M-25：授权标签被写成完整验证
+    orig_lb_desc = LB.describe
+
+    def patch_t17e():
+        def bad_desc():
+            d = orig_lb_desc()
+            d["authorization"]["b_layer_full_validation"] = "ESTABLISHED"
+            return d
+        LB.describe = bad_desc
+    mutate("M-25", "把 B 层写成 FULL_VALIDATION（违反 R1 限定）", patch_t17e,
+           lambda: setattr(LB, "describe", orig_lb_desc), "t17")
+
     # ---------------- 汇总
     total = len(OUT)
     ok = sum(1 for r in OUT if r[3])

@@ -1088,6 +1088,100 @@ def t16():
     return "撤销条目已在 HEAD；未提交/被抹掉两种情形均被识别"
 
 
+# ============================================================ T-17（凌翼 R1 三处边界）
+
+@case("T-17", "R1 三处实现边界：不得被当作真实机制依据")
+def t17():
+    """凌翼 R1 裁定（2026-11-29，审查固定点 9e695e76）§二。
+
+    三处边界不阻塞合成层收口，但【禁止直接作为真实机制使用的依据】：
+      ① A3 的 opener 可以不注入 ⇒ 未注入时 A3=PASS 不得用作
+         「真实来源可访问」的证据
+      ② judge_impact() 接受调用方提供的 EXCLUDED ⇒ 只能证明
+         判定分支可触发，不能证明真实世界的替代解释已被排除
+      ③ MECH 的通路受控条件尚未建立 ⇒ pathway=True 抛 UnsupportedPremise，
+         此限制必须继续保留
+
+    ⚠ 本条不是「验功能」，是【把授权边界钉在代码里】。
+      若有人日后放宽这三处而不重新取得授权，本条必须红。
+    """
+    # ① A3 opener 未注入：必须能被识别为「未做真实访问验证」
+    r_no_opener = rec(observed_origin="human_input",
+                      basis_conflict="none", source_ref="utt/r1")
+    d = BJ.decide_admission(r_no_opener)   # 不传 opener
+    assert d["per_rule"]["A3"]["verdict"] == "PASS", \
+        "前置：未注入 opener 且引用非空时 A3=PASS（合成假设）"
+
+    desc = BJ.describe()
+    assert desc["opener_injected_required"] is False, \
+        "R1-① violated: describe 应标明 opener 非必需（合成假设），实测 %r" \
+        % (desc["opener_injected_required"],)
+    assert "note_opener" in desc and desc["note_opener"].strip(), \
+        "R1-① violated: 缺 note_opener，未注入时 A3=PASS 的适用条件无人可见"
+    assert "非空" in desc["note_opener"] or "视为可打开" in desc["note_opener"], \
+        "R1-① violated: note_opener 未说明「非空即视为可打开」这一合成假设"
+
+    # ① b) 必须有一条 NOT_CHECKED 记录这条边界（不能只在 docstring 里）
+    nc_text = " ".join("%s %s" % (k, v) for k, v in BJ.NOT_CHECKED)
+    assert "opener" in nc_text or "真实访问" in nc_text, \
+        "R1-① violated: NOT_CHECKED 未登记 opener 边界 —— " \
+        "A3=PASS 的适用范围无人可见"
+
+    # ② judge_impact 接受调用方提供的 EXCLUDED
+    d2 = LB.judge_impact(
+        {"delivered": True, "readout_valid": True, "delta": 0.3},
+        excluded=True, run="r", fixture="T-17", readout="o")
+    assert d2["B4"] == "ESTABLISHED", \
+        "前置：调用方传 EXCLUDED=True 可得 B4=ESTABLISHED（分支可触发）"
+    # ② 的关键：本层必须【如实记录】该 EXCLUDED 是调用方提供的，
+    #     而不是自己算出来的 —— 否则读的人会以为它是被排除的结论。
+    nc_lb = " ".join("%s %s" % (k, v) for k, v in LB.NOT_CHECKED)
+    assert "调用方" in nc_lb or "EXCLUDED" in nc_lb, \
+        "R1-② violated: NOT_CHECKED 未登记「EXCLUDED 由调用方提供」边界"
+
+    # ③ pathway=True 必须仍抛 UnsupportedPremise（限制继续保留）
+    caught = False
+    try:
+        LB.judge_mechanism(
+            r_a=1, r_b=2, pathway_registered_and_controlled=True,
+            drift_control_explains=False, readout_has_resolution=True,
+            run="r", fixture="T-17", readout="o")
+    except LB.UnsupportedPremise:
+        caught = True
+    assert caught, \
+        "R1-③ violated: pathway=True 未抛 UnsupportedPremise —— " \
+        "凌翼明写「这一限制应继续保留」"
+
+    # ③ b) 本阶段不可达性仍要成立（与 T-8 互补：这里锁的是【授权理由】）
+    assert LB.describe()["mech_detected_reachable_in_this_stage"] is False
+
+    # ④ 授权状态必须是「限定」，不得被写成「完整验证」
+    #    ⚠ 判据用「含 v0.5」而不是 startswith —— binding 串以 commit 开头，
+    #      用 startswith("A层_主设计v0.5") 会误判（我第一版就写错了）。
+    desp_lb = LB.describe()
+    lb_bind = " ".join(desp_lb["binding"])
+    assert "v0.5" in lb_bind, \
+        "R1 violated: lbjudge 绑定未指向 v0.5，实测 %r" % (desp_lb["binding"],)
+    bj_bind = " ".join(BJ.describe()["binding"])
+    assert "v0.5" in bj_bind, \
+        "R1 violated: bfjudge 绑定未指向 v0.5，实测 %r" % (BJ.describe()["binding"],)
+
+    # ④ b) 授权标签必须在 describe 里可见（不能只在报告里）
+    assert "authorization" in desp_lb, \
+        "R1 violated: lbjudge.describe 未携带 authorization 标签"
+    auth = desp_lb["authorization"]
+    assert auth["r1"].startswith("CLOSED_LIMITED_SCOPE"), auth
+    assert auth["b_layer_full_validation"] == "NOT_ESTABLISHED", \
+        "R1 violated: 不得把 B 层写成完整验证，实测 %r" \
+        % (auth["b_layer_full_validation"],)
+    assert auth["minimal_judgement_layer"] == "AUTHORIZED_SYNTHETIC_ONLY", \
+        "R1 violated: 授权范围必须是 SYNTHETIC_ONLY，实测 %r" \
+        % (auth["minimal_judgement_layer"],)
+
+    return ("三处边界均在代码/登记中可见；opener 非必需已声明；"
+            "pathway=True 仍抛；绑定 = v0.5")
+
+
 # ============================================================ T-14（C-3 守护）
 
 @case("T-14", "C-3 守护：被蕴含的东西不得以 assert 形式混在用例里")
@@ -1196,13 +1290,13 @@ REPORT_HEADER = """\
 
 def main():
     print("=" * 80)
-    print("B 层第一批测试 · T-1..T-16（BINDING = v0.5 唯一）")
+    print("B 层第一批测试 · T-1..T-17（BINDING = v0.5 唯一；R1 = CLOSED_LIMITED_SCOPE）")
     print("  绑定 v0.4 (9031df2) + 附录A + 勘误004 (731f5a0)")
     print("       + 勘误005 (c39b07d) + 勘误006 (e9548dc)")
     print("=" * 80)
     print()
     for f in (t1, t2, t3, t4, t5, t5c, t6, t6e, t7, t8, t9, t10, t11, t12, t13,
-              t14, t15, t16):
+              t14, t15, t16, t17):
         f()
     passed = sum(1 for r in RESULTS if r[2])
     total = len(RESULTS)

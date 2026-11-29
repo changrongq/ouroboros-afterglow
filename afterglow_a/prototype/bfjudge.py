@@ -1,18 +1,33 @@
 # -*- coding: utf-8 -*-
-"""B 层 L-A 判定层 —— 按 A 层 v0.4 定稿实现
+"""B 层 L-A 判定层 —— 按 A 层 v0.5 定稿实现
 
-绑定（唯一，不可只引其一）：
-    A层_主设计候选v0.4_合并定稿_Mion_20261128.md     commit 9031df2
-    + 附录A（沙盘证据录入）
+绑定（唯一）：
+    A层_主设计v0.5_合并定稿_收口版_Mion_20261128.md   commit 2df4517
+    blob e2d7e69f…（v0.4 + 附录A + 勘误004/005/006 已全部合并进 v0.5）
 
-已过时、不得再引：
-    v0.3 (0d159cb) + 勘误001 (0251ee8) + 勘误002 (cbd6ea4)
-    ⇒ 缺勘误003（含 B-SCOPE-4 与 E-16 scope 进返回结构）
+授权（凌翼 R1 裁定，2026-11-29，审查固定点 9e695e76）：
+    R1_B_SCOPE_1_TO_4       = CLOSED_LIMITED_SCOPE
+    MINIMAL_JUDGEMENT_LAYER = AUTHORIZED_SYNTHETIC_ONLY
+    B_LAYER_TEST_SUPPORT    = ACCEPTED_LIMITED
+    B_LAYER_FULL_VALIDATION = NOT_ESTABLISHED
+
+    ⇒ 仅实现与 A 层定义相对应的判定契约及必要测试支撑。
+    ⇒ 仅使用合成数据和合成对照。
+    ⇒ 判定输出只能支持「相应判据出口在本夹具中可触发」。
+    ⇒ 不允许由此推导真实行为影响、因果归属、身份连续性或意识结论。
+    ⇒ 不得据此接入真实角色历史、启动学习器或扩大科学实验范围。
 
 本文件只实现【A 层已定义的字段与判据】。
 不在 A 层定义的检查，一律不写进本文件——
     B-SCOPE-4：若某条 A 层约束需要断言才能被记住（如 C1-TYPE-1），
       该断言必须在报告里逐条列出，并注明它对应的 A 层条款编号。
+
+⚠ 凌翼 R1 §二 边界 ①（本文件相关）：
+    A3 的 opener 可以不注入。
+    _a3 在未提供 opener 时，将非空 source_ref 视为可打开。
+    ⇒ 这适用于某些合成测试假设，但【不等于实际打开过引用】。
+    ⇒ 因此不能把这种情况下的 A3=PASS 用作「真实来源可访问」的证据。
+    ⇒ 未来若授权非合成准入，必须重新规定 opener 的验证契约。
 
 ⚠ 本文件不是重要性机制。它只判定「一条记录够不够格进入可学习集合」。
   不得据此声称任何记忆机制已被验证（CROSS-1..6）。
@@ -260,13 +275,18 @@ NOT_CHECKED: List[Tuple[str, str]] = [
     ("下游是否读取", "本层不控制下游；CROSS-6 范围内不作主张"),
     ("真实历史", "本层只用合成 Dict；未读取任何真实角色历史"),
     ("机制影响", "MECH / B3 / B4 / EXCLUDED 由 lbjudge.py 判定，不在本文件"),
+    ("opener 未注入时的真实访问",
+     "凌翼 R1 §二 边界①：opener 未注入时，非空 source_ref 视为可打开。"
+     "这适用于合成测试假设，但【不等于实际打开过引用】——"
+     "A3=PASS 不得用作「真实来源可访问」的证据。"
+     "未来若授权非合成准入，必须重新规定 opener 的验证契约。"),
 ]
 
 
 def describe() -> Dict[str, Any]:
     """供测试与报告引用：本层实现了什么、没实现什么。"""
     return {
-        "binding": ["9031df2 (v0.4 合并定稿) + 附录A"],
+        "binding": ["2df4517 (v0.5 合并定稿) blob e2d7e69f…"],
         "fields_implemented": [
             "admitted",
             "per_rule.A1{verdict,reason}",

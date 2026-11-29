@@ -1,32 +1,47 @@
 # -*- coding: utf-8 -*-
-"""B 层 L-B 判定层 —— 影响与因果（按 A 层 v0.4 §4 / §6 实现）
+"""B 层 L-B 判定层 —— 影响与因果（按 A 层 v0.5 §四 / §六 实现）
 
-绑定（唯一，三件不可只引其一）：
-    A层_主设计候选v0.4_合并定稿_Mion_20261128.md     commit 9031df2
-    + 附录A（沙盘证据录入）
-    + A层_v0.4_勘误004_Mion_20261128.md              commit 731f5a0
-      E-18  EXCLUDED 空清单 ⇒ INDETERMINATE（三态补齐）
-      E-19  MECH = DETECTED 保留 + 不可达性测试
-      E-20  既有红灯必须登记为 OPEN
+绑定（唯一）：
+    A层_主设计v0.5_合并定稿_收口版_Mion_20261128.md   commit 2df4517
+    blob e2d7e69f…（v0.4 + 附录A + 勘误004/005/006 已全部合并进 v0.5）
 
-实现范围（v0.4 §8.1 B-SCOPE-1 明列的字段）：
+授权（凌翼 R1 裁定，2026-11-29，审查固定点 9e695e76）：
+    R1_B_SCOPE_1_TO_4       = CLOSED_LIMITED_SCOPE
+    MINIMAL_JUDGEMENT_LAYER = AUTHORIZED_SYNTHETIC_ONLY
+    B_LAYER_TEST_SUPPORT    = ACCEPTED_LIMITED
+    B_LAYER_FULL_VALIDATION = NOT_ESTABLISHED
+
+    ⇒ 仅实现与 A 层定义相对应的判定契约及必要测试支撑。
+    ⇒ 仅使用合成数据和合成对照。
+    ⇒ 判定输出只能支持「相应判据出口在本夹具中可触发」。
+    ⇒ 不允许由此推导真实行为影响、因果归属、身份连续性或意识结论。
+    ⇒ 不得据此接入真实角色历史、启动学习器或扩大科学实验范围。
+    ⇒ 以上范围外的实现和使用，不因追认而自动获准。
+
+实现范围（v0.5 §8.1 B-SCOPE-1 明列的字段）：
     B3-OBS    { delta, delivered, readout_valid }
     B3-CLAIM  SUPPORTED | NOT_DETECTED | INDETERMINATE
     B4        ESTABLISHED | INDETERMINATE
     MECH      DETECTED | NOT_DETECTED | INDETERMINATE
-    EXCLUDED  bool
-    INDETERMINATE 的 scope 进【返回结构】（v0.4 §4.7 E-16）
+    EXCLUDED  三字段（excluded / excluded_undetermined / reason）
+    INDETERMINATE 的 scope 进【返回结构】（v0.5 §4.7 E-16）
 
-⚠ 硬边界（v0.4 §六）：
-    MECH = DETECTED 只在【输入通路已注册且受控】时可用。
-    本阶段「通路受控」不可验（UNTESTABLE-1），
-    ⇒ 本实现的 DETECTED 路径【必然收敛到 INDETERMINATE】。
-    这不是「做不到所以不做」，是判据本身规定的收敛点。
-    ⇒ 更准确地说：本文件的默认路径不会返回 MECH=DETECTED；
-      函数保留了 DETECTED 分支，但只有调用方显式声明
-      pathway_registered_and_controlled=True 才能到达 ——
-      而本阶段该声明不可验，故 T-3 用默认路径验证收敛。
-    ⇒ T-3 就是验这个：即使 r_A != r_B，通路未受控 ⇒ INDETERMINATE。
+⚠ 凌翼 R1 §二 点名的三处实现边界（不阻塞合成层收口，
+  但禁止将其直接作为真实机制使用的依据）：
+
+  ① A3 的 opener 可以不注入。
+     bfjudge._a3 在未提供 opener 时，将非空 source_ref 视为可打开。
+     ⇒ 不等于实际打开过引用；A3=PASS 不得用作「真实来源可访问」的证据。
+     ⇒ 未来若授权非合成准入，必须重新规定 opener 的验证契约。
+
+  ② judge_impact() 接受调用方提供的 EXCLUDED 状态。
+     合成夹具可人为传 EXCLUDED=True 从而触发 B4=ESTABLISHED。
+     ⇒ 只能证明判定分支可触发，
+       不能证明真实世界的替代解释已被排除。
+
+  ③ MECH 的通路受控条件尚未建立。
+     pathway_registered_and_controlled=True ⇒ 抛 UnsupportedPremise。
+     ⇒ 避免仅凭参数声明取得真实机制检测结论。此限制【继续保留】。
 
 ⚠ 本文件不是重要性机制：
     不含任何评分、排序、学习器、真实历史读取（B-SCOPE-2）。
@@ -715,6 +730,11 @@ NOT_CHECKED: List[Tuple[str, str]] = [
     ("真实历史", "只用合成夹具；未读取任何真实角色历史"),
     ("B1/B2", "被保存 / 被检索不在本层；本层只判 B3/B4/MECH"),
     ("别名化消费 E-21-2", NOT_CHECKED_E21),
+    ("EXCLUDED 由调用方提供",
+     "凌翼 R1 §二 边界②：judge_impact() 接受调用方传入的 EXCLUDED。"
+     "合成夹具可人为给 EXCLUDED=True 从而触发 B4=ESTABLISHED ——"
+     "这只能证明【判定分支可触发】，"
+     "不能证明【真实世界的替代解释已被排除】。"),
 ]
 
 #: v0.5 E-28：三处必须分开，不得混算
@@ -876,11 +896,14 @@ def wording_for(reason: str, n_unexcluded: int = 0) -> str:
 def describe() -> Dict[str, Any]:
     return {
         "binding": [
-            "9031df2 (v0.4 合并定稿)",
-            "附录A",
-            "731f5a0 (勘误004: E-18 / E-19 / E-20)",
-            "cc0b6fb (勘误005: E-21 / E-22 / E-23)",
+            "2df4517 (v0.5 合并定稿) blob e2d7e69f…",
         ],
+        "authorization": {
+            "r1": "CLOSED_LIMITED_SCOPE（凌翼 2026-11-29，固定点 9e695e76）",
+            "minimal_judgement_layer": "AUTHORIZED_SYNTHETIC_ONLY",
+            "b_layer_test_support": "ACCEPTED_LIMITED",
+            "b_layer_full_validation": "NOT_ESTABLISHED",
+        },
         "fields_implemented": [
             "B3-OBS{delta,delivered,readout_valid}",
             "B3-CLAIM", "B4", "MECH", "EXCLUDED", "scope",
