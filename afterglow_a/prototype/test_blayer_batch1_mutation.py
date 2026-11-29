@@ -690,6 +690,89 @@ def main():
     mutate("M-25", "把 B 层写成 FULL_VALIDATION（违反 R1 限定）", patch_t17e,
            lambda: setattr(LB, "describe", orig_lb_desc), "t17")
 
+    # ================================================================
+    # 知微 2026-11-29 复核五项（T-18）+ T-17 判据收紧
+    # ================================================================
+
+    # ---------------- M-26：judge_impact 退回「只用布尔、重编 reason」
+    #   知微问题 1b：上游 NEGATIVE_CONTROL_REPRODUCED_DRIFT 被改写
+    orig_judge2 = LB.judge_impact
+    OBS = dict(delivered=True, readout_valid=True, delta=0.3)
+    SC = dict(run="R", fixture="SYN", readout="O")
+
+    def patch_t18():
+        def bad(obs, excluded, run=None, fixture=None, readout=None,
+                excluded_result=None):
+            # 错误：忽略 excluded_result，把 reason 写死
+            scope = LB._scope(run, fixture, readout)
+            if excluded is False:
+                return {"B3-OBS": obs, "B3-CLAIM": "SUPPORTED",
+                        "B4": "INDETERMINATE", "scope": scope,
+                        "EXCLUDED": False, "excluded_undetermined": False,
+                        "reason": "ALTERNATIVES_NOT_ALL_EXCLUDED",
+                        "wording": LB.wording_for(
+                            "ALTERNATIVES_NOT_ALL_EXCLUDED"),
+                        "unexcluded": True}
+            return orig_judge2(obs, excluded, run=run, fixture=fixture,
+                               readout=readout,
+                               excluded_result=excluded_result)
+        LB.judge_impact = bad
+    mutate("M-26", "忽略 excluded_result、重编 reason（知微问题 1b）", patch_t18,
+           lambda: setattr(LB, "judge_impact", orig_judge2), "t18")
+
+    # ---------------- M-27：布尔字段退回 bool() 宽松转换
+    orig_require_bool = LB._require_bool
+
+    def patch_t18b():
+        LB._require_bool = lambda value, field: bool(value)
+    mutate("M-27", "布尔退回 bool() 宽松转换（知微问题 3b）", patch_t18b,
+           lambda: setattr(LB, "_require_bool", orig_require_bool), "t18")
+
+    # ---------------- M-28：运行标题退回手写旧版本号
+    t_path2 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "test_blayer_batch1.py")
+
+    def patch_t18c():
+        with io.open(t_path2, encoding="utf-8") as fh:
+            src = fh.read()
+        old = '    print("B 层第一批测试 · T-1..T-18")\n'
+        new = ('    print("B 层第一批测试 · T-1..T-18")\n'
+               '    print("  绑定 v0.4 (9031df2) + 附录A")\n')
+        with io.open(t_path2, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(src.replace(old, new, 1))
+
+    def unpatch_t18c():
+        with io.open(t_path2, encoding="utf-8") as fh:
+            src = fh.read()
+        old = ('    print("B 层第一批测试 · T-1..T-18")\n'
+               '    print("  绑定 v0.4 (9031df2) + 附录A")\n')
+        new = '    print("B 层第一批测试 · T-1..T-18")\n'
+        with io.open(t_path2, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(src.replace(old, new, 1))
+    mutate("M-28", "运行标题手写旧版本号（知微问题 2）", patch_t18c,
+           unpatch_t18c, "t18")
+
+    # ---------------- M-29：登记退化成 ('EXCLUDED','EXCLUDED')（知微问题 3c）
+    orig_lb_nc2 = list(LB.NOT_CHECKED)
+
+    def patch_t17f():
+        LB.NOT_CHECKED = [
+            (k, v) for k, v in orig_lb_nc2 if "EXCLUDED 由调用方提供" not in k
+        ] + [("EXCLUDED", "EXCLUDED")]
+    mutate("M-29", "登记退化成 ('EXCLUDED','EXCLUDED')（知微问题 3c）",
+           patch_t17f,
+           lambda: setattr(LB, "NOT_CHECKED", list(orig_lb_nc2)), "t17")
+
+    # ---------------- M-30：opener 登记退化成标题含关键词、正文空
+    orig_bj_nc2 = list(BJ.NOT_CHECKED)
+
+    def patch_t17g():
+        BJ.NOT_CHECKED = [
+            (k, v) for k, v in orig_bj_nc2 if "opener" not in v
+        ] + [("opener 边界", "opener")]
+    mutate("M-30", "opener 登记退化：正文只有关键词", patch_t17g,
+           lambda: setattr(BJ, "NOT_CHECKED", list(orig_bj_nc2)), "t17")
+
     # ---------------- 汇总
     total = len(OUT)
     ok = sum(1 for r in OUT if r[3])

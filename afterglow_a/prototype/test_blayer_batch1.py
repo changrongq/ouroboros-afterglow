@@ -1090,6 +1090,21 @@ def t16():
 
 # ============================================================ T-17（凌翼 R1 三处边界）
 
+def _find_nc(table, must_contain):
+    """在 NOT_CHECKED 表里找【正文】含指定词的条目。
+
+    ⚠ 知微 2026-11-29 复核问题 3c：
+      只搜「条目标题 + 正文拼起来的整段」会让关键词被【标题】满足，
+      正文写什么都没关系 —— 于是登记可以退化成 ("EXCLUDED", "EXCLUDED")。
+      ⇒ 本函数只看【正文】(v)，不看标题；
+        调用方再对正文逐层断言，而不是拼串后搜关键词。
+    """
+    for k, v in table:
+        if must_contain in v:
+            return (k, v)
+    return None
+
+
 @case("T-17", "R1 三处实现边界：不得被当作真实机制依据")
 def t17():
     """凌翼 R1 裁定（2026-11-29，审查固定点 9e695e76）§二。
@@ -1122,10 +1137,25 @@ def t17():
         "R1-① violated: note_opener 未说明「非空即视为可打开」这一合成假设"
 
     # ① b) 必须有一条 NOT_CHECKED 记录这条边界（不能只在 docstring 里）
-    nc_text = " ".join("%s %s" % (k, v) for k, v in BJ.NOT_CHECKED)
-    assert "opener" in nc_text or "真实访问" in nc_text, \
-        "R1-① violated: NOT_CHECKED 未登记 opener 边界 —— " \
+    #    ⚠ 知微 2026-11-29 复核问题 3c：上一版判据是
+    #        `"opener" in nc_text or "真实访问" in nc_text`
+    #      ⇒ 关键词可被【条目名】满足，正文写什么都没关系。
+    #      ⇒ 改为【核对目标条目】：先定位条目，再要求其正文含两层含义。
+    entry_r1 = _find_nc(BJ.NOT_CHECKED, must_contain="opener")
+    assert entry_r1 is not None, \
+        "R1-① violated: NOT_CHECKED 里没有含 opener 的条目 —— " \
         "A3=PASS 的适用范围无人可见"
+    body_r1 = entry_r1[1]
+    # 两层含义缺一不可
+    assert ("不等于" in body_r1) or ("不得用作" in body_r1), \
+        "R1-① violated: 条目 %r 正文未写明「不等于/不得用作真实访问证据」：" \
+        "实测 %r" % (entry_r1[0], body_r1)
+    assert ("合成" in body_r1) or ("假设" in body_r1), \
+        "R1-① violated: 条目 %r 正文未写明这是合成假设：实测 %r" \
+        % (entry_r1[0], body_r1)
+    assert ("重新规定" in body_r1) or ("验证契约" in body_r1), \
+        "R1-① violated: 条目 %r 正文未写明未来需重新规定验证契约：实测 %r" \
+        % (entry_r1[0], body_r1)
 
     # ② judge_impact 接受调用方提供的 EXCLUDED
     d2 = LB.judge_impact(
@@ -1135,9 +1165,20 @@ def t17():
         "前置：调用方传 EXCLUDED=True 可得 B4=ESTABLISHED（分支可触发）"
     # ② 的关键：本层必须【如实记录】该 EXCLUDED 是调用方提供的，
     #     而不是自己算出来的 —— 否则读的人会以为它是被排除的结论。
-    nc_lb = " ".join("%s %s" % (k, v) for k, v in LB.NOT_CHECKED)
-    assert "调用方" in nc_lb or "EXCLUDED" in nc_lb, \
-        "R1-② violated: NOT_CHECKED 未登记「EXCLUDED 由调用方提供」边界"
+    #    ⚠ 知微复核 3c：上一版 `"调用方" in nc_lb or "EXCLUDED" in nc_lb`
+    #      ⇒ 把整项替换成 ("EXCLUDED","EXCLUDED") 仍能通过
+    #        （因为条目名里就有 EXCLUDED）。
+    #      ⇒ 改为核对【正文】的两层含义。
+    entry_r2 = _find_nc(LB.NOT_CHECKED, must_contain="EXCLUDED")
+    assert entry_r2 is not None, \
+        "R1-② violated: NOT_CHECKED 里没有含 EXCLUDED 的条目"
+    body_r2 = entry_r2[1]
+    assert "调用方" in body_r2, \
+        "R1-② violated: 条目 %r 正文未写明「由调用方提供」：实测 %r" \
+        % (entry_r2[0], body_r2)
+    assert ("只能证明" in body_r2) and ("不能证明" in body_r2), \
+        "R1-② violated: 条目 %r 正文未写明「只能证明分支可触发 / " \
+        "不能证明真实排除」两层含义：实测 %r" % (entry_r2[0], body_r2)
 
     # ③ pathway=True 必须仍抛 UnsupportedPremise（限制继续保留）
     caught = False
@@ -1180,6 +1221,131 @@ def t17():
 
     return ("三处边界均在代码/登记中可见；opener 非必需已声明；"
             "pathway=True 仍抛；绑定 = v0.5")
+
+
+# ============================================================ T-18（知微复核五项）
+
+@case("T-18", "知微复核：理由/计数同源、运行标题单一、布尔严格")
+def t18():
+    """知微 2026-11-29 复核提出的问题（c385a48 上复现）。
+
+    1a  remaining 有 1 条，wording 却说「尚有 0 条未排除」
+    1b  上游 reason=NEGATIVE_CONTROL_REPRODUCED_DRIFT 被改写成
+        ALTERNATIVES_NOT_ALL_EXCLUDED
+    2   19/19 原始输出相邻两行声称不同基线
+    3b  delivered='false'（字符串）被 bool() 转成 True
+    """
+    obs = dict(delivered=True, readout_valid=True, delta=0.3)
+    sc = dict(run="R", fixture="SYN", readout="O")
+
+    # ---- 1a：计数必须来自同一份排除结果 ----
+    e = LB.evaluate_excluded(False, ["drift", "order"], ["order"], True)
+    assert e["remaining"] == ["drift"]
+    d = LB.judge_impact(obs, e["EXCLUDED"], excluded_result=e, **sc)
+    assert d["reason"] == e["reason"], \
+        "1b violated: 下游 reason=%r 与上游 %r 不一致" \
+        % (d["reason"], e["reason"])
+    assert d.get("remaining") == e["remaining"], \
+        "1a violated: 下游 remaining=%r 与上游 %r 不一致" \
+        % (d.get("remaining"), e["remaining"])
+    assert d.get("unexcluded_count") == 1, \
+        "1a violated: 计数应为 1（与 remaining 同源），实测 %r" \
+        % (d.get("unexcluded_count"),)
+    assert "1" in d["wording"] and "0" not in d["wording"], \
+        "1a violated: 措辞应说「尚有 1 条未排除」，实测 %r" % (d["wording"],)
+
+    # ---- 1b：上游别的理由不得被改写 ----
+    e2 = LB.evaluate_excluded(True, ["drift"], [], True)
+    d2 = LB.judge_impact(obs, e2["EXCLUDED"], excluded_result=e2, **sc)
+    assert e2["reason"] == "NEGATIVE_CONTROL_REPRODUCED_DRIFT"
+    assert d2["reason"] == "NEGATIVE_CONTROL_REPRODUCED_DRIFT", \
+        "1b violated: 上游理由被改写成 %r" % (d2["reason"],)
+    assert "未排除" not in d2["wording"], \
+        "1b violated: 非「未排除」类理由不得借用「未排除」句式：%r" \
+        % (d2["wording"],)
+
+    # ---- 1c：只给布尔时不得编造计数 ----
+    d3 = LB.judge_impact(obs, False, **sc)
+    assert d3.get("unexcluded_count") is None, \
+        "1c violated: 无排除结果时不得报计数，实测 %r" \
+        % (d3.get("unexcluded_count"),)
+    assert "0" not in d3["wording"], \
+        "1c violated: 无排除结果时措辞不得出现数字 0：%r" % (d3["wording"],)
+
+    # ---- 3b：布尔字段必须严格 ----
+    for bad in ("false", "true", 1, 0, None, [], {}):
+        caught = False
+        try:
+            LB.judge_impact(dict(delivered=bad, readout_valid=True,
+                                 delta=0.3), True, **sc)
+        except TypeError:
+            caught = True
+        assert caught, \
+            "3b violated: delivered=%r 未被拒绝（type=%s）" \
+            % (bad, type(bad).__name__)
+
+    for bad in ("false", 1, None):
+        caught = False
+        try:
+            LB.judge_impact(dict(delivered=True, readout_valid=bad,
+                                 delta=0.3), True, **sc)
+        except TypeError:
+            caught = True
+        assert caught, "3b violated: readout_valid=%r 未被拒绝" % (bad,)
+
+    # ---- 2：运行标题不得手写旧版本号 ----
+    #   ⚠ 判据：main() 的输出里【不得】出现「v0.4 (9031df2)」这种现行绑定句式。
+    #     旧版本可以出现在「历史记录」小节，但必须被明确标为历史。
+    #   ⚠ 知微复核后我第一次写这条时用 src.find("def main():") ——
+    #     它先命中了【本条断言自身所在的源码片段】里的字符串字面量，
+    #     于是检查的是"这段代码自己"，永远通过（变异 M-28 漏网）。
+    #   ⇒ 改用 AST 定位真正的 main 函数体。
+    src_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "test_blayer_batch1.py")
+    with io.open(src_path, encoding="utf-8") as fh:
+        _src = fh.read()
+    _tree = ast.parse(_src, filename=src_path)
+
+    main_node = None
+    for node in _tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "main":
+            main_node = node
+            break
+    assert main_node is not None, "2 violated: 找不到顶层 main() 函数"
+
+    # 取 main() 实际打印的字符串字面量（不取注释、不取其它函数）
+    printed = []
+    for sub in ast.walk(main_node):
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            printed.append(sub.value)
+    printed_text = "\n".join(printed)
+
+    # 在「历史记录」之前的部分，不得出现旧 commit
+    head_part = printed_text.split("历史记录")[0]
+    assert "9031df2" not in head_part, \
+        "2 violated: main() 在打印「历史记录」之前就输出了旧 commit 9031df2：" \
+        "实测 %r" % (head_part,)
+    assert "v0.4" not in head_part, \
+        "2 violated: main() 在「历史记录」之前出现了 v0.4 字样：%r" % (head_part,)
+    # 现行绑定必须来自 describe()，不得硬编码
+    main_src = ast.get_source_segment(_src, main_node) or ""
+    assert ".describe()" in main_src, \
+        "2 violated: main() 未调用 describe() 取现行绑定"
+    assert "binding" in main_src, \
+        "2 violated: main() 未从 describe() 的 binding 取现行绑定"
+
+    # ---- 2b：REPORT_HEADER 不得再写「凌翼核定中」----
+    assert "凌翼核定中" not in REPORT_HEADER, \
+        "2b violated: REPORT_HEADER 仍写「凌翼核定中」（R1 已裁）"
+    assert "CLOSED_LIMITED_SCOPE" in REPORT_HEADER, \
+        "2b violated: REPORT_HEADER 未反映 R1 = CLOSED_LIMITED_SCOPE"
+    assert "v0.5" in REPORT_HEADER, \
+        "2b violated: REPORT_HEADER 未反映现行 BINDING = v0.5"
+    assert "v0.4 绑定" not in REPORT_HEADER and \
+        "BINDING = v0.4" not in REPORT_HEADER, \
+        "2b violated: REPORT_HEADER 仍把 v0.4 写成现行 BINDING"
+
+    return "理由/计数同源；非未排除类理由不改写；布尔严格；标题单一基线"
 
 
 # ============================================================ T-14（C-3 守护）
@@ -1268,9 +1434,13 @@ REPORT_HEADER = """\
 ③ 本层只验「判据的触发条件」，不验「真实机制产生行为影响」
 ④ 本层未使用真实角色历史；未实现任何重要性算法
 ⑤ B-SCOPE-1..4 的解释依据为「裁定二授权最小失败条件测试；
-   不建待测对象则无法写测试」，由 Mion 判断，凌翼核定中。
-⑥ BINDING = v0.4（9031df2）+ 附录A + 勘误004（731f5a0）
-       + 勘误005（c39b07d，BACKFILLED）+ 勘误006（e9548dc）
+   不建待测对象则无法写测试」，由 Mion 判断。
+   凌翼 R1 已裁定 CLOSED_LIMITED_SCOPE（2026-11-29，固定点 9e695e76）：
+   MINIMAL_JUDGEMENT_LAYER = AUTHORIZED_SYNTHETIC_ONLY
+   B_LAYER_FULL_VALIDATION = NOT_ESTABLISHED
+⑥ BINDING = v0.5（2df4517，blob e2d7e69f…）【唯一】
+   ⇒ v0.4 + 附录A + 勘误004/005/006 已全部合并进 v0.5，
+     不再作为独立绑定物。不得引用旧版本号作为现行绑定。
    MECH_DETECTED = NOT_REACHABLE_IN_THIS_STAGE
      （勘误004 E-19-3；【由 T-8/T-9 断言】）
      强制方式 = E-22-1：pathway=True ⇒ 抛 UnsupportedPremise（T-9）
@@ -1290,13 +1460,25 @@ REPORT_HEADER = """\
 
 def main():
     print("=" * 80)
-    print("B 层第一批测试 · T-1..T-17（BINDING = v0.5 唯一；R1 = CLOSED_LIMITED_SCOPE）")
-    print("  绑定 v0.4 (9031df2) + 附录A + 勘误004 (731f5a0)")
-    print("       + 勘误005 (c39b07d) + 勘误006 (e9548dc)")
+    print("B 层第一批测试 · T-1..T-18")
+    # ⚠ 知微 2026-11-29 复核问题 2：上一版这里两行声称不同基线 ——
+    #   第一行说 BINDING = v0.5，紧接着又打印「绑定 v0.4 (9031df2) + 附录A + 勘误004」。
+    #   ⇒ 模块的 describe() 已更新，但运行标题还留着旧绑定。
+    #   ⇒ 现改为【从 describe() 取现行绑定打印】，
+    #     不再手写任何版本号 —— 手写就会分叉。
+    for mod_name, mod in (("L-A bfjudge", BJ), ("L-B lbjudge", LB)):
+        desc = mod.describe()
+        print("  %s 绑定: %s" % (mod_name, " / ".join(desc["binding"])))
+    print("  授权: R1 = CLOSED_LIMITED_SCOPE（凌翼 2026-11-29，固定点 9e695e76）")
+    print("        MINIMAL_JUDGEMENT_LAYER = AUTHORIZED_SYNTHETIC_ONLY")
+    print("        B_LAYER_FULL_VALIDATION = NOT_ESTABLISHED")
     print("=" * 80)
     print()
+    print("  ⚠ 历史记录（不是现行绑定，不得据此引用）：")
+    print("     v0.4 (9031df2) + 附录A + 勘误004/005/006 已全部合并进 v0.5。")
+    print()
     for f in (t1, t2, t3, t4, t5, t5c, t6, t6e, t7, t8, t9, t10, t11, t12, t13,
-              t14, t15, t16, t17):
+              t14, t15, t16, t17, t18):
         f()
     passed = sum(1 for r in RESULTS if r[2])
     total = len(RESULTS)

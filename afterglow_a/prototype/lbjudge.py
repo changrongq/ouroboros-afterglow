@@ -174,16 +174,33 @@ def _check_delta_contract(delta: Any, readout_valid: bool) -> None:
 # ============================================================ B3 / B4（§4.2 表）
 
 def judge_impact(b3_obs: Dict[str, Any],
-                 excluded: bool,
+                 excluded: Optional[bool],
                  run: Optional[str] = None,
                  fixture: Optional[str] = None,
-                 readout: Optional[str] = None) -> Dict[str, Any]:
-    """按 v0.4 §4.2 判定表 + §4.5 四步顺序判定 B3-CLAIM / B4。
+                 readout: Optional[str] = None,
+                 excluded_result: Optional[Dict[str, Any]] = None,
+                 ) -> Dict[str, Any]:
+    """按 v0.5 §4.2 判定表 + §4.5 四步顺序判定 B3-CLAIM / B4。
 
     输入 b3_obs = { delta, delivered, readout_valid }
-    输入 excluded = EXCLUDED（bool，由 evaluate_excluded 得出）
+    输入 excluded = EXCLUDED（True / False / None）
+    输入 excluded_result = evaluate_excluded(...) 的**整份返回**（可选）
 
-    返回 { B3-OBS, B3-CLAIM, B4, scope }
+    ⚠⚠ 知微 2026-11-29 复核问题 1：上一版只接受 `excluded` 这一个布尔，
+      上游的 reason / remaining / 未排除计数【全部丢失】——
+        ① remaining=['drift'] 却说「尚有 0 条未排除」
+        ② 上游 reason=NEGATIVE_CONTROL_REPRODUCED_DRIFT
+           被改写成 ALTERNATIVES_NOT_ALL_EXCLUDED
+      ⇒ 修法：把整份排除结果传进来，理由 / 剩余项 / 计数【从同一份结果取】，
+        不在这一步重新编造。
+      ⇒ 若调用方只给布尔（无 excluded_result），
+        则报告只陈述「该夹具提供了这个值」，
+        **不得**输出与剩余项相关的措辞或计数。
+
+    ⚠ 凌翼 R1 §二 边界②：excluded 仍由调用方提供。
+      传入 excluded_result 只是【让来源可追溯】，不是自己算。
+
+    返回 { B3-OBS, B3-CLAIM, B4, scope, ... }
 
     §4.5 判定顺序（不许跳）：
         第 1 步  干预是否送达？        未送达 ⇒ 两个 INDETERMINATE
@@ -191,8 +208,11 @@ def judge_impact(b3_obs: Dict[str, Any],
         第 3 步  记 B3-OBS 的 delta
         第 4 步  判 B3-CLAIM / B4（按 §4.2 表）
     """
-    delivered = bool(b3_obs.get("delivered"))
-    readout_valid = bool(b3_obs.get("readout_valid"))
+    # ⚠ 知微复核问题 3b：布尔字段必须【严格是布尔】。
+    #   上一版 `bool(b3_obs.get("delivered"))` 会把字符串 "false" 转成 True，
+    #   超出 v0.5 的布尔 schema 却静默改写观测。
+    delivered = _require_bool(b3_obs.get("delivered"), "delivered")
+    readout_valid = _require_bool(b3_obs.get("readout_valid"), "readout_valid")
     delta = b3_obs.get("delta")
 
     # D-1 / D-2 先校验（D-3：readout_valid 在 delta 之前已取出）
@@ -229,30 +249,120 @@ def judge_impact(b3_obs: Dict[str, Any],
     #   ⇒ 必须显式三路。
     if excluded is None:
         # 勘误006 E-24-2：三字段必须同时成立
+        # ⚠ 知微复核 1：理由必须来自【同一份排除结果】，不得在此重编
+        reason = _reason_from(excluded_result, "NO_ALTERNATIVES_REGISTERED")
         _require_scope(scope)
-        return {"B3-OBS": obs, "B3-CLAIM": "SUPPORTED",
-                "B4": "INDETERMINATE", "scope": scope,
-                "EXCLUDED": None,
-                "excluded_undetermined": True,
-                "reason": "NO_ALTERNATIVES_REGISTERED",
-                "wording": wording_for("NO_ALTERNATIVES_REGISTERED"),
-                "unexcluded": True}
+        out = {"B3-OBS": obs, "B3-CLAIM": "SUPPORTED",
+               "B4": "INDETERMINATE", "scope": scope,
+               "EXCLUDED": None,
+               "excluded_undetermined": True,
+               "reason": reason,
+               "unexcluded": True}
+        out.update(_wording_from(excluded_result, reason))
+        return out
     if excluded is True:
+        reason = _reason_from(excluded_result, "ALTERNATIVES_ALL_EXCLUDED")
         return {"B3-OBS": obs, "B3-CLAIM": "SUPPORTED",
                 "B4": "ESTABLISHED", "scope": scope,
                 "EXCLUDED": True,
                 "excluded_undetermined": False,
-                "reason": "ALTERNATIVES_ALL_EXCLUDED"}
+                "reason": reason}
 
     # delta != 0 且 EXCLUDED = FALSE ⇒ SUPPORTED / INDETERMINATE（列未排除项）
+    # ⚠ 知微复核 1a/1b：理由与计数必须来自同一份排除结果。
+    #   上一版在这里写死 reason="ALTERNATIVES_NOT_ALL_EXCLUDED" 且
+    #   wording 用默认 n=0 —— 于是 remaining=['drift'] 却说「尚有 0 条」，
+    #   且上游的 NEGATIVE_CONTROL_REPRODUCED_DRIFT 被静默改写。
+    reason = _reason_from(excluded_result, "ALTERNATIVES_NOT_ALL_EXCLUDED")
     _require_scope(scope)
-    return {"B3-OBS": obs, "B3-CLAIM": "SUPPORTED",
-            "B4": "INDETERMINATE", "scope": scope,
-            "EXCLUDED": False,
-            "excluded_undetermined": False,
-            "reason": "ALTERNATIVES_NOT_ALL_EXCLUDED",
-            "wording": wording_for("ALTERNATIVES_NOT_ALL_EXCLUDED"),
-            "unexcluded": True}
+    out = {"B3-OBS": obs, "B3-CLAIM": "SUPPORTED",
+           "B4": "INDETERMINATE", "scope": scope,
+           "EXCLUDED": False,
+           "excluded_undetermined": False,
+           "reason": reason,
+           "unexcluded": True}
+    out.update(_wording_from(excluded_result, reason))
+    return out
+
+
+def _require_bool(value: Any, field: str) -> bool:
+    """知微复核问题 3b：布尔字段必须严格是 bool。
+
+    ⚠ bool("false") is True —— 字符串会被静默转成 True，
+      超出 v0.5 的布尔 schema 却改写观测。
+    ⇒ 拒绝非 bool（含 0/1 整数、字符串）。
+      若入口直接消费字典，应在布尔转换前拒绝此输入。
+    """
+    if not isinstance(value, bool):
+        raise TypeError(
+            "%s 必须是 bool，实测 %r（type=%s）。"
+            "字符串/整数不会被自动转换 —— "
+            "这是 v0.5 的布尔 schema，越界输入应在上游被拒绝。"
+            % (field, value, type(value).__name__))
+    return value
+
+
+def _reason_from(excluded_result: Optional[Dict[str, Any]],
+                 default: str) -> str:
+    """从【同一份】排除结果取 reason；没有结果时用默认值。
+
+    ⚠ 有结果就必须用结果里的 reason —— 不得在 judge_impact 里重编。
+    """
+    if excluded_result and excluded_result.get("reason"):
+        return excluded_result["reason"]
+    return default
+
+
+def _wording_from(excluded_result: Optional[Dict[str, Any]],
+                  reason: str) -> Dict[str, Any]:
+    """措辞与计数必须来自同一份排除结果（知微复核问题 1）。
+
+    ⚠ 三种情形：
+      ① 有 excluded_result 且含 remaining → 用它的长度
+      ② 有 excluded_result 但无 remaining → 只说「该夹具提供了这个值」
+      ③ 无 excluded_result（只给布尔）→ 不输出剩余项相关措辞/计数
+
+    ⇒ 绝不用默认 n=0 编造一个「尚有 0 条未排除」——
+      那是与夹具事实相反的陈述。
+    """
+    out: Dict[str, Any] = {}
+
+    has_remaining = (excluded_result is not None
+                     and isinstance(excluded_result.get("remaining"), list))
+
+    if has_remaining:
+        remaining = excluded_result["remaining"]
+        out["remaining"] = list(remaining)
+        out["unexcluded_count"] = len(remaining)
+        if reason == "ALTERNATIVES_NOT_ALL_EXCLUDED":
+            out["wording"] = wording_for(reason, len(remaining))
+        elif reason in UNDETERMINED_WORDING:
+            out["wording"] = wording_for(reason)
+        else:
+            # 上游给了别的理由（如 NEGATIVE_CONTROL_REPRODUCED_DRIFT）
+            # ⇒ 原样保留理由，措辞不借用「未排除」句式
+            out["wording"] = _generic_wording(reason)
+    else:
+        # 只给了布尔：不得陈述剩余项数量
+        out["wording"] = ("该夹具提供了 excluded=%r；本层未收到替代解释清单，"
+                          "不陈述剩余项数量" % (excluded_result,))
+        out["unexcluded_count"] = None
+
+    return out
+
+
+#: 上游可能给出的、不属于「未排除」句式的理由 ⇒ 各自措辞
+_OTHER_REASON_WORDING = {
+    "NEGATIVE_CONTROL_REPRODUCED_DRIFT":
+        "空跑对照重现了差值，因此不足以归因（未声称已排除）",
+    "POSITIVE_CONTROL_FAILED":
+        "正对照失灵，因此先进入判不出出口",
+}
+
+
+def _generic_wording(reason: str) -> str:
+    return _OTHER_REASON_WORDING.get(
+        reason, "上游给出的理由：%s" % reason)
 
 
 # ============================================================ EXCLUDED（§4.4）
