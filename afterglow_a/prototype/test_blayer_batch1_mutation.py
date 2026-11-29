@@ -567,6 +567,45 @@ def main():
     mutate("M-19c", "撤销记录缺「被什么覆盖」", patch_t15c,
            lambda: setattr(LB, "WITHDRAWN", list(orig_withdrawn)), "t15")
 
+    # ---------------- M-20：手工编辑登记表那块区间（(c) 裁定要防的事）
+    #   ⚠ Mion 115396b 裁定 (c)：一处生成，另一处不得手写。
+    #      这里真实改文件（模拟"手写"），T-15 的逐字比对必须红。
+    #      ⇒ 注意改法必须让「包含」判定仍然放过它，
+    #        否则只能证明「包含能抓到」，证明不了「必须用相等」。
+    reg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "..", "afterglow_design",
+                            "OPEN条目登记表.md")
+    reg_path = os.path.normpath(reg_path)
+
+    def patch_t20():
+        with io.open(reg_path, encoding="utf-8") as fh:
+            src = fh.read()
+        # 在原条目名前后加内容：原串仍被包含，但字符串已不相等
+        mutated = src.replace(
+            "### WITHDRAWN-1 · `SCAN 表外的新调用点`",
+            "### WITHDRAWN-1 · `（手写草稿）SCAN 表外的新调用点`", 1)
+        with io.open(reg_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(mutated)
+
+    def unpatch_t20():
+        with io.open(reg_path, encoding="utf-8") as fh:
+            src = fh.read()
+        restored = src.replace(
+            "### WITHDRAWN-1 · `（手写草稿）SCAN 表外的新调用点`",
+            "### WITHDRAWN-1 · `SCAN 表外的新调用点`", 1)
+        with io.open(reg_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(restored)
+    mutate("M-20", "手工编辑登记表区块（(c) 裁定要防的事；包含判定会放过）",
+           patch_t20, unpatch_t20, "t15")
+
+    # ---------------- M-20b：生成结果与代码真源脱钩（改了 WITHDRAWN 但没重新生成）
+    def patch_t20b():
+        LB.WITHDRAWN = list(orig_withdrawn) + [
+            ("伪造撤销条目 XYZ", "这是一条只存在于代码里、登记表没生成的条目，"
+             "用来验证逐字比对能抓到不同步。", "不存在")]
+    mutate("M-20b", "代码改了 WITHDRAWN 但登记表未重新生成", patch_t20b,
+           lambda: setattr(LB, "WITHDRAWN", list(orig_withdrawn)), "t15")
+
     # ---------------- 汇总
     total = len(OUT)
     ok = sum(1 for r in OUT if r[3])

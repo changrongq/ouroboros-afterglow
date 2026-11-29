@@ -732,6 +732,18 @@ NOT_CHECKED: List[Tuple[str, str]] = [
 #:   因为它看起来「显然该在 NOT_CHECKED 里」。
 #: ⚠ 不得写进 OPEN：OPEN 的语义是「已知未修」，
 #:   把 CLOSED 混进去，「未修数」就失去分母意义。
+#:
+#: ⚠⚠ Mion 2026-11-29（115396b）裁定 (c)：一处生成，另一处不得手写。
+#:    · 主键 = 【原条目名】，不是编号
+#:      理由：编号是【位置】的标识，不是【对象】的标识。
+#:            撤掉一条后编号会留洞，补洞的两种方式（重排 / 复用）
+#:            都会让旧记录指向错的对象 —— 那是「一个字段装两层事实」。
+#:    · 编号（WITHDRAWN-1）只作显示用，不进代码常量。
+#:    · afterglow_design/OPEN条目登记表.md §撤销记录【不得手写】，
+#:      由 render_withdrawn_markdown() 生成。
+#:      ⇒ 字符串搜索桥接【不认可】：搜索命中证明的是「包含了这个串」，
+#:        证明不了「两边写的是同一条」。
+#:        少一个空格仍会命中，而它已经是两个不同的字符串。
 WITHDRAWN: List[Tuple[str, str, str]] = [
     (
         "SCAN 表外的新调用点",
@@ -741,6 +753,35 @@ WITHDRAWN: List[Tuple[str, str, str]] = [
         "E-25-1（AST 扫全仓 vs STAGE_CALL_SITES 逐项比对）+ T-11",
     ),
 ]
+
+
+#: 登记表里撤销记录的起止标记（生成器与校验器共用同一对常量）
+WITHDRAWN_BEGIN = "<!-- BEGIN:WITHDRAWN (generated, do not edit) -->"
+WITHDRAWN_END = "<!-- END:WITHDRAWN -->"
+
+
+def render_withdrawn_markdown() -> str:
+    """v0.5 E-28 / Mion 115396b：登记表里的撤销记录由本函数【生成】。
+
+    ⚠ 一处生成，另一处不得手写。
+      ⇒ 登记表里那块区间由本函数产出并写回；
+        人不得直接编辑那两块标记之间的内容。
+      ⇒ 编号只是显示用的序号（WITHDRAWN-n），不进代码常量。
+
+    输出形如：
+        ### WITHDRAWN-1 · `SCAN 表外的新调用点`
+        - 为什么撤销：...
+        - 被什么覆盖：...
+    """
+    lines = [WITHDRAWN_BEGIN, ""]
+    for i, (name, why, covered_by) in enumerate(WITHDRAWN, 1):
+        lines.append("### WITHDRAWN-%d · `%s`" % (i, name))
+        lines.append("")
+        lines.append("- **为什么撤销**：%s" % why)
+        lines.append("- **被什么覆盖**：%s" % covered_by)
+        lines.append("")
+    lines.append(WITHDRAWN_END)
+    return "\n".join(lines) + "\n"
 
 
 def check_e21_invariant(result: Dict[str, Any]) -> None:

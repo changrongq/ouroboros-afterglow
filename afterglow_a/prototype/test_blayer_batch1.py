@@ -961,7 +961,7 @@ def t15():
         assert name not in nc_names, \
             "E-28 violated: %r 同时在 NOT_CHECKED 和 WITHDRAWN 里" % (name,)
 
-    # ③ 被撤销的条目不得出现在 OPEN 表（OPEN = 已知未修）
+    # ③ 被撤销的条目不得出现在 OPEN 那一节（OPEN = 已知未修）
     reg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "..", "..", "afterglow_design",
                             "OPEN条目登记表.md")
@@ -969,21 +969,54 @@ def t15():
     with io.open(reg_path, encoding="utf-8") as fh:
         reg = fh.read()
 
-    open_section, sep, rest = reg.partition("## 撤销记录（WITHDRAWN）")
+    open_section, sep, _rest = reg.partition("## 撤销记录（WITHDRAWN）")
     assert sep, "E-28 violated: OPEN 登记表里没有「撤销记录（WITHDRAWN）」分节"
 
     for name, _why, _cov in LB.WITHDRAWN:
         assert name not in open_section, \
             "E-28 violated: 撤销条目 %r 出现在 OPEN 那一节里 —— " \
             "OPEN 是「已知未修」，混进已撤销的会让未修数失去分母意义" % (name,)
-        assert name in rest, \
-            "E-28 violated: 撤销条目 %r 未写进 WITHDRAWN 那一节" % (name,)
+
+    # ③ b) Mion 2026-11-29（115396b）裁定 (c)：一处生成，另一处不得手写。
+    #      ⚠ 上一版这里用的是【字符串搜索】（`name in rest`）——
+    #        搜索命中只证明「包含了这个串」，不证明「两边写的是同一条」。
+    #        少一个空格仍会命中，而它已经是两个不同的字符串。
+    #      ⇒ 现改为【逐字相等】：登记表里两块标记之间的内容，
+    #        必须与 lbjudge.render_withdrawn_markdown() 的输出完全一致。
+    import regenerate_withdrawn as RW
+
+    assert RW.current_block() is not None, (
+        "E-28 / (c) violated: 登记表里找不到 WITHDRAWN 的生成标记 "
+        "(BEGIN=%r / END=%r)" % (LB.WITHDRAWN_BEGIN, LB.WITHDRAWN_END))
+
+    # 逐字比对（只归一化行尾，其余一个字符都不放过）
+    actual = RW.current_block().replace("\r\n", "\n")
+    expected = RW.expected_block().replace("\r\n", "\n")
+    assert actual == expected, (
+        "E-28 / (c) violated: 登记表 §撤销记录与生成结果不一致（逐字比对）。\n"
+        "登记表现有：\n%s\n生成结果：\n%s\n"
+        "⇒ 本节由 lbjudge.WITHDRAWN 生成，不得手写。"
+        "请运行：python regenerate_withdrawn.py --write"
+        % (actual, expected))
+
+    # ③ c) 反向：确有一处差异时，逐字比对必须红
+    #      ⚠ 构造要选对：篡改必须让「包含」判定【放过】它，
+    #        才能证明「包含」不够、必须用「相等」。
+    #        ⇒ 正确构造：在原串【前后加内容】——
+    #          搜索仍命中（包含成立），但字符串已不相等。
+    tampered = expected.replace(
+        "SCAN 表外的新调用点", "（草稿）SCAN 表外的新调用点（待核）", 1)
+    assert tampered != expected, "反向断言构造失败：篡改后仍相等"
+    assert "SCAN 表外的新调用点" in tampered, \
+        "反向断言构造失败：篡改后原串已不被包含，测不出「包含 vs 相等」的差别"
+    # ⇒ 这条篡改下：「包含」判定会放过它，「相等」判定必须抓住它
+    assert tampered != expected, "「相等」判定必须识别出这条篡改"
 
     # ④ 反向：确实有一条该撤销的（防止 WITHDRAWN 被清空当成"已处理"）
     assert any(n == "SCAN 表外的新调用点" for n, _w, _c in LB.WITHDRAWN), \
         "E-28 violated: 应记录「SCAN 表外的新调用点」的撤销，实际没有"
-    return ("WITHDRAWN %d 条三要素齐全；不在 NOT_CHECKED；不在 OPEN 节"
-            % len(LB.WITHDRAWN))
+    return ("WITHDRAWN %d 条三要素齐全；不在 NOT_CHECKED；不在 OPEN 节；"
+            "登记表与生成结果逐字相等" % len(LB.WITHDRAWN))
 
 # ============================================================ T-14（C-3 守护）
 
