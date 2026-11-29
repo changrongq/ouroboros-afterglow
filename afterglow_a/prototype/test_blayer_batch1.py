@@ -1370,16 +1370,63 @@ def t18():
     e_base = LB.evaluate_excluded(False, ["drift", "order"], ["order"], True)
     e_ok = LB.evaluate_excluded(False, ["a"], ["a"], True)
 
-    # ---- 1h：EXCLUDED 翻转成 True，但 remaining 非空 ⇒ 自相矛盾 ----
+    # ---- 1h：EXCLUDED 翻转成 True，但 remaining 非空 ⇒ 拒绝 ----
+    #   ⚠ 现在由 PRODUCER_SHAPES 白名单拒绝（错误消息是「非生产者形态」），
+    #     不再是之前的「自相矛盾」。断言不该绑死消息文本，
+    #     应绑【是否拒绝】+ 【拒绝理由属于形态不一致】。
     caught3 = False
     try:
         LB.judge_impact(obs, True,
                         excluded_result=dict(e_base, EXCLUDED=True), **sc)
     except ValueError as exc:
-        caught3 = ("自相矛盾" in str(exc)) or ("E-24-2" in str(exc))
+        m = str(exc)
+        caught3 = ("非生产者形态" in m) or ("自相矛盾" in m) \
+            or ("E-24-2" in m)
     assert caught3, \
         "1h violated: EXCLUDED=True + remaining=['drift'] 未被拒绝 —— " \
         "上一版会签出「已建立」但理由是「尚有 1 条未排除」"
+
+    # ---- 1h2：36 格矩阵整体验收（知微第四次复核的验收范围）----
+    #   ⚠ 生产者实际只产出 7 种形态；其余 29 格必须全部拒绝。
+    #     上一版有 5 种非生产者组合被接受（B4 都是 INDETERMINATE，
+    #     但文字与事实相反）。
+    REASONS = sorted(LB.ALLOWED_REASONS)
+    accepted_bad = []
+    rejected_producer = []
+    for tri in (True, False, None):
+        for reason in REASONS:
+            for rem in ([], ["drift"]):
+                shape = (tri, reason, bool(rem))
+                e = {"EXCLUDED": tri,
+                     "INDETERMINATE": (tri is None),
+                     "excluded_undetermined": (tri is None),
+                     "remaining": rem, "reason": reason}
+                try:
+                    LB.judge_impact(obs, excluded_result=e, **sc)
+                    if shape not in LB.PRODUCER_SHAPES:
+                        accepted_bad.append(shape)
+                except (ValueError, TypeError):
+                    if shape in LB.PRODUCER_SHAPES:
+                        rejected_producer.append(shape)
+    assert not accepted_bad, \
+        "1h2 violated: 以下【非生产者形态】被接受：%r" % (accepted_bad,)
+    assert not rejected_producer, \
+        "1h2 violated: 以下【生产者形态】被误拒：%r" % (rejected_producer,)
+    assert len(LB.PRODUCER_SHAPES) == 7, \
+        "1h2 violated: 生产者形态应为 7 种，实测 %d" % len(LB.PRODUCER_SHAPES)
+
+    # ---- 1h3：知微给的最短反例（未登记解释 + 非空清单）必须拒绝 ----
+    #   「该夹具未登记任何替代解释」配 remaining=['drift'] ——
+    #   读者无法判断下一步该登记解释，还是去核对已点名的 drift。
+    e_none = LB.evaluate_excluded(False, [], [], True)
+    caught_short = False
+    try:
+        LB.judge_impact(obs, excluded_result=dict(e_none, remaining=["drift"]),
+                        **sc)
+    except ValueError as exc:
+        caught_short = "非生产者形态" in str(exc)
+    assert caught_short, \
+        "1h3 violated: 知微的最短反例（None + 非空清单）未被拒绝"
 
     # ---- 1i：肯定结果 + excluded_undetermined=True ⇒ 三者不一致 ----
     caught4 = False

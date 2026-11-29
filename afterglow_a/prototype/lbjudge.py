@@ -173,6 +173,26 @@ def _check_delta_contract(delta: Any, readout_valid: bool) -> None:
 
 # ============================================================ B3 / B4（§4.2 表）
 
+#: 生产者 evaluate_excluded 实际能产出的【7 种】形态（知微 2026-11-29 第四次复核）
+#: 格式：(EXCLUDED, reason, remaining 是否非空)
+#:
+#: ⚠ 这是本项的【验收范围】：36 格里只接受这 7 种，其余 29 种一律拒绝。
+#:   上一版只做了「理由-三态」的方向性检查，漏掉了这 5 种：
+#:     (False, NO_ALTERNATIVES_REGISTERED, 空/非空)  ← 「没登记」却报「已判否」
+#:     (False, PATHWAY_NOT_CONTROLLED,     空/非空)  ← MECH 的理由混进 B4
+#:     (None,  NO_ALTERNATIVES_REGISTERED, 非空)     ← 「没登记」却带剩余清单
+#:   ⇒ 前面那两态虽然不是 ESTABLISHED，但文字与事实相反
+#:     （「该夹具未登记任何替代解释」配 remaining=['drift']），
+#:     读者无法判断下一步该登记解释，还是去核对已点名的 drift。
+PRODUCER_SHAPES = frozenset({
+    (True, "ALTERNATIVES_ALL_EXCLUDED", False),
+    (False, "ALTERNATIVES_NOT_ALL_EXCLUDED", True),
+    (False, "POSITIVE_CONTROL_FAILED", False),
+    (False, "POSITIVE_CONTROL_FAILED", True),
+    (False, "NEGATIVE_CONTROL_REPRODUCED_DRIFT", False),
+    (False, "NEGATIVE_CONTROL_REPRODUCED_DRIFT", True),
+    (None, "NO_ALTERNATIVES_REGISTERED", False),
+})
 #: 「未提供标量」的哨兵 —— 区分「省略」与「显式传 None」
 #:
 #: ⚠ 知微 2026-11-29 第三次复核：
@@ -181,6 +201,7 @@ def _check_delta_contract(delta: Any, readout_valid: bool) -> None:
 #:     显式传 None 配一份肯定结果，则返回 ESTABLISHED。」
 #:   ⇒ 用哨兵作默认值：省略 ⇒ 跳过比较；显式三态 ⇒ 一律核对。
 _UNSET: Any = object()
+
 
 def judge_impact(b3_obs: Dict[str, Any],
                  excluded: Any = _UNSET,
@@ -392,32 +413,25 @@ def _validate_excluded_result(e: Dict[str, Any]) -> None:
             "E-24-2 violated：EXCLUDED is None=%r 但 "
             "excluded_undetermined=%r" % (is_none, und))
 
-    # ③ 理由与结果必须一致（这是本轮新增的核心一致性）
-    if exc is True:
-        # 肯定结果只能配「全部排除」+ 空清单
-        if reason != "ALTERNATIVES_ALL_EXCLUDED":
-            raise ValueError(
-                "自相矛盾：EXCLUDED=True 却配 reason=%r。"
-                "肯定结果只能配 ALTERNATIVES_ALL_EXCLUDED —— "
-                "否则会签出「已建立」但理由是「尚有未排除项」。" % (reason,))
-        if remaining:
-            raise ValueError(
-                "自相矛盾：EXCLUDED=True 却 remaining=%r。"
-                "肯定结果必须配空剩余清单。" % (remaining,))
-    elif exc is False:
-        # 否定结果的两个可能理由，各自与剩余项一致
-        if reason == "ALTERNATIVES_ALL_EXCLUDED":
-            raise ValueError(
-                "自相矛盾：EXCLUDED=False 却配 reason=ALTERNATIVES_ALL_EXCLUDED")
-        if reason == "ALTERNATIVES_NOT_ALL_EXCLUDED" and not remaining:
-            raise ValueError(
-                "自相矛盾：reason=ALTERNATIVES_NOT_ALL_EXCLUDED 却 remaining=[]。"
-                "「有未排除项」必须给出是哪几项。")
-    else:  # exc is None
-        if reason != "NO_ALTERNATIVES_REGISTERED":
-            raise ValueError(
-                "E-18 一致性：EXCLUDED is None 时 reason 应为 "
-                "NO_ALTERNATIVES_REGISTERED，实测 %r" % (reason,))
+    # ③ 理由与结果必须一致 —— 按【生产者的 7 种形态】验收
+    #    ⚠ 知微 2026-11-29 第四次复核：
+    #      上一版只做了方向性检查（True 配 ALL_EXCLUDED 等），
+    #      漏掉了 5 种生产者不会给出的组合。它们的 B4 都是 INDETERMINATE，
+    #      但【文字与事实相反】—— 例如「该夹具未登记任何替代解释」
+    #      配 remaining=['drift']，读者无法判断下一步该登记解释，
+    #      还是去核对已点名的 drift。
+    #    ⇒ 修法：以 PRODUCER_SHAPES（7 种）为白名单，其余 29 格一律拒绝。
+    shape = (exc, reason, bool(remaining))
+    if shape not in PRODUCER_SHAPES:
+        raise ValueError(
+            "非生产者形态：EXCLUDED=%r reason=%r remaining 非空=%r。"
+            "evaluate_excluded 实际只产出以下 7 种形态：\n  %s\n"
+            "⇒ 直接构造的字典必须与生产者形态一致；"
+            "未在此列的组合会被拒绝，不以默认措辞修补。"
+            % (exc, reason, bool(remaining),
+               "\n  ".join(sorted("%r %s remaining%s"
+                                  % (s[0], s[1], "非空" if s[2] else "空")
+                                  for s in PRODUCER_SHAPES))))
 
 
 def _resolve_excluded(excluded: Any,

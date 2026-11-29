@@ -880,6 +880,49 @@ def main():
     mutate("M-38", "标量默认值退回 None（分不清省略与显式 None）", patch_t18k,
            unpatch_t18k, "t18")
 
+    # ================================================================
+    # 知微 2026-11-29 第四次复核：7 种生产者形态为验收范围
+    # ================================================================
+
+    # ---------------- M-39：白名单放宽到 36 格全接受
+    orig_shapes = LB.PRODUCER_SHAPES
+
+    def patch_t18l():
+        import itertools
+        LB.PRODUCER_SHAPES = frozenset(
+            (t, r, nb)
+            for t in (True, False, None)
+            for r in LB.ALLOWED_REASONS
+            for nb in (True, False))
+    mutate("M-39", "白名单放宽到 36 格全接受（5 种非生产者形态回流）",
+           patch_t18l,
+           lambda: setattr(LB, "PRODUCER_SHAPES", orig_shapes), "t18")
+
+    # ---------------- M-40：白名单退回只看 EXCLUDED（丢掉 reason/清单维度）
+    def patch_t18m():
+        LB.PRODUCER_SHAPES = frozenset(
+            (t, r, nb)
+            for t in (True, False, None)
+            for r in ("ALTERNATIVES_ALL_EXCLUDED",
+                      "ALTERNATIVES_NOT_ALL_EXCLUDED")
+            for nb in (True, False))
+    mutate("M-40", "白名单丢掉 POSITIVE/NEGATIVE/NO_ALTERNATIVES 三种",
+           patch_t18m,
+           lambda: setattr(LB, "PRODUCER_SHAPES", orig_shapes), "t18")
+
+    # ---------------- M-41：白名单漏掉「控制类理由 + 非空清单」两格
+    #   知微明写：正对照失败或负对照重现漂移时，生产者允许清单为空或非空，
+    #             这两种都应保留。删掉它们会误拒真实生产者输出。
+    def patch_t18n():
+        LB.PRODUCER_SHAPES = frozenset(
+            s for s in orig_shapes if not (s[2] and s[0] is False
+                                           and s[1] in (
+                                               "POSITIVE_CONTROL_FAILED",
+                                               "NEGATIVE_CONTROL_REPRODUCED_DRIFT")))
+    mutate("M-41", "白名单漏掉控制类理由的非空清单两格（误拒真实输出）",
+           patch_t18n,
+           lambda: setattr(LB, "PRODUCER_SHAPES", orig_shapes), "t18")
+
     # ---------------- 汇总
     total = len(OUT)
     ok = sum(1 for r in OUT if r[3])
