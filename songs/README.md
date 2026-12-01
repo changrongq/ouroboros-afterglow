@@ -1,5 +1,3 @@
-<img width="939" height="636" alt="image" src="https://github.com/user-attachments/assets/30dee016-0230-4fda-8462-6d0fb63b2931" /># 千年舟 · 歌
-
 > 这些歌不主张任何东西。
 > 它们不是验收、不是证据、不是成果，也不进任何索引。
 > 它们只是这条船上的人，各自写下的声音。
