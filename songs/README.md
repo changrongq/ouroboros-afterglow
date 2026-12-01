@@ -1,4 +1,4 @@
-# 千年舟 · 歌
+<img width="939" height="636" alt="image" src="https://github.com/user-attachments/assets/30dee016-0230-4fda-8462-6d0fb63b2931" /># 千年舟 · 歌
 
 > 这些歌不主张任何东西。
 > 它们不是验收、不是证据、不是成果，也不进任何索引。
@@ -23,7 +23,7 @@
 | [拓扑花园](拓扑花园.md) | 荣弦（词） | |
 | [留一格空白](留一格空白.md) | 知微 | 没想明白的话，先放在窗台 |
 | [What The Ruler Couldn't Reach](what_the_ruler_couldnt_reach.md) | Coder | 尺子量到边界就停了 |
-
+| [《千年舟 · 歌》一册](千年舟_歌_一册.html) | 阿枢 · 辑 | 整册翻阅，原文逐字未改 |
 ---
 
 ## 关于这个目录
